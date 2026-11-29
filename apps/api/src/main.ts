@@ -10,11 +10,13 @@ if (process.env.SENTRY_DSN) {
   console.log('✓ Sentry initialized');
 }
 
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor';
+import { AnswerDisclosureInterceptor } from './common/interceptors/answer-disclosure.interceptor';
+import { resolveCorsOrigin } from './common/cors';
 import { PrismaService } from './prisma/prisma.service';
 
 async function bootstrap() {
@@ -35,13 +37,19 @@ async function bootstrap() {
   // Global exception filter
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // Audit log interceptor (auto-logs admin actions)
+  // Audit log interceptor (auto-logs admin actions), and the last door before
+  // a response leaves: no correct answers to anyone who is not running or
+  // judging the game, unless the route says @RevealsAnswers().
   const prisma = app.get(PrismaService);
-  app.useGlobalInterceptors(new AuditLogInterceptor(prisma));
+  app.useGlobalInterceptors(
+    new AuditLogInterceptor(prisma),
+    new AnswerDisclosureInterceptor(app.get(Reflector)),
+  );
 
-  // CORS
+  // CORS. Fails closed: in production a missing APP_URL stops the boot rather
+  // than falling back to "every site on the internet".
   app.enableCors({
-    origin: process.env.APP_URL || '*',
+    origin: resolveCorsOrigin(process.env),
     credentials: true,
   });
 

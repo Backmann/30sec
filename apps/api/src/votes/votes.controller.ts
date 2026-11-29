@@ -2,12 +2,16 @@ import { Body, Controller, Get, Param, Post, UseGuards, Request } from '@nestjs/
 import { VotesService } from './votes.service';
 import { EmailVerifiedGuard } from '../common/guards/email-verified.guard';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
 
 @Controller('votes')
 export class VotesController {
   constructor(private readonly votes: VotesService) {}
 
-  // Public: view results
+  // Public: view results. The archive of a finished match shows its answers,
+  // which is why this route is exempt — but only getResults() may decide when,
+  // and it waits until the match is no longer running.
+  @RevealsAnswers()
   @Get('results/:tournamentId')
   getResults(@Param('tournamentId') tournamentId: string) {
     return this.votes.getResults(tournamentId);

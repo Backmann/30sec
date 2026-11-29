@@ -108,13 +108,27 @@ export class AnswersService {
   }
 
   // ─── Player: Get my answers in tournament ─────
+  //
+  // `include: { localizations: true }` used to mean the whole row, and that
+  // row carries correct_answer_localized. A player who answered in the first
+  // seconds of the reading phase could call this and read the answer while
+  // everyone else was still thinking — and tell them.
+  //
+  // The columns are now named one by one. A `select` that lists what a screen
+  // needs cannot grow a secret later the way an `include` can; the answer
+  // itself belongs to the profile history, where it is shown for matches that
+  // have finished.
   async getMyAnswers(tournamentId: string, userId: string) {
     return this.prisma.answer.findMany({
       where: { tournamentId, userId },
       include: {
         judgement: true,
         question: {
-          include: { localizations: true },
+          select: {
+            id: true,
+            category: true,
+            localizations: { select: { language: true, questionText: true } },
+          },
         },
       },
       orderBy: { submittedAt: 'asc' },
