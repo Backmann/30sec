@@ -14,6 +14,7 @@ import type { Response } from 'express';
 import { ProfilesService } from './profiles.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
 
 @Controller()
 export class ProfilesController {
@@ -41,6 +42,9 @@ export class ProfilesController {
   }
 
   // ─── My answer history ────────────────────────
+  // Shows what the player answered and what was right, per answer, for
+  // matches that have finished — getMyAnswerHistory() decides row by row.
+  @RevealsAnswers()
   @UseGuards(JwtAuthGuard)
   @Get('me/history/answers')
   getMyAnswerHistory(

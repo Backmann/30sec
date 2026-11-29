@@ -50,7 +50,14 @@ async function get(path) {
   return { status: res.status, body };
 }
 
-/** Walk a structure looking for any key that smells like a revealed answer. */
+/**
+ * Walk a structure looking for any key that smells like a revealed answer.
+ *
+ * `answerImages` counts. For an illustrated question the pictures of the
+ * answer are the answer, and leaving them out of this check is exactly how
+ * they survived the one sanitiser that existed: it stripped the answer text
+ * and left the pictures beside it.
+ */
 function findAnswerLeak(value, path = '$') {
   if (value === null || typeof value !== 'object') return null;
   if (Array.isArray(value)) {
@@ -62,7 +69,8 @@ function findAnswerLeak(value, path = '$') {
   }
   for (const [key, val] of Object.entries(value)) {
     const lower = key.toLowerCase();
-    if (lower.includes('correctanswer') && val !== null && val !== '') {
+    const carries = val !== null && val !== '' && !(Array.isArray(val) && val.length === 0);
+    if ((lower.includes('correctanswer') || lower === 'answerimages') && carries) {
       return `${path}.${key}`;
     }
     const hit = findAnswerLeak(val, `${path}.${key}`);
@@ -115,6 +123,11 @@ async function main() {
     ['/admin/dashboard', 'admin dashboard'],
     ['/questions', 'question library'],
     ['/auth/me', 'own profile'],
+    // Returned every player's answer to the question currently open, to any
+    // signed-in account. Anonymous must not reach it at all.
+    ['/tournaments/00000000-0000-0000-0000-000000000000/game-state', 'live game state'],
+    ['/answers/my/00000000-0000-0000-0000-000000000000', 'own answers in a tournament'],
+    ['/me/history/answers', 'own answer history'],
   ]) {
     const { status } = await get(path);
     status === 401 || status === 403
@@ -149,6 +162,27 @@ async function main() {
         specLeak
           ? fail(`spectator view of ${t.title || t.id}`, `correct answer exposed at ${specLeak}`)
           : ok(`spectator view of ${t.title || t.id}`, 'no answer exposed');
+      }
+
+      // The worst of the doors that were open: no token at all, and the list
+      // is built from `isUsed`, which turns true the moment the host launches
+      // a question. So while a question was being read aloud, its answer was
+      // public here. Checked on the live site because this is the one that
+      // needs no account to exploit.
+      const votes = await get(`/votes/results/${t.id}`);
+      if (votes.status === 200) {
+        const voteLeak = findAnswerLeak(votes.body);
+        voteLeak
+          ? fail(`public vote results of ${t.title || t.id}`, `correct answer exposed at ${voteLeak} while the match is running`)
+          : ok(`public vote results of ${t.title || t.id}`, 'no answer exposed');
+      }
+
+      const board = await get(`/tournaments/${t.id}/leaderboard`);
+      if (board.status === 200) {
+        const boardLeak = findAnswerLeak(board.body);
+        boardLeak
+          ? fail(`public leaderboard of ${t.title || t.id}`, `correct answer exposed at ${boardLeak}`)
+          : ok(`public leaderboard of ${t.title || t.id}`, 'no answer exposed');
       }
     }
   }

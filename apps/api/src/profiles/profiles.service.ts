@@ -8,6 +8,7 @@ import * as argon2 from 'argon2';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { AchievementsService } from '../achievements/achievements.service';
+import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
 
 @Injectable()
 export class ProfilesService {
@@ -136,6 +137,7 @@ export class ProfilesService {
         where: { userId },
         include: {
           judgement: true,
+          tournament: { select: { status: true } },
           question: {
             include: { localizations: true },
           },
@@ -148,21 +150,33 @@ export class ProfilesService {
     ]);
 
     return {
-      data: answers.map((a) => ({
-        id: a.id,
-        answerText: a.answerText,
-        submittedAt: a.submittedAt,
-        decision: a.judgement?.decision || null,
-        question: {
-          id: a.question.id,
-          category: a.question.category,
-          localizations: a.question.localizations.map((l) => ({
-            language: l.language,
-            questionText: l.questionText,
-            correctAnswer: l.correctAnswerLocalized,
-          })),
-        },
-      })),
+      // The correct answer belongs on this screen — reviewing what you got
+      // wrong is the point of an answer history. But it was shown for every
+      // answer regardless of whether the match was still running, so a player
+      // who had just submitted could read the answer here, mid-question. It
+      // now waits until that match is over; one row at a time, because this
+      // list spans tournaments and one of them may still be live.
+      data: answers.map((a) => {
+        const mayReveal = mayRevealCorrectAnswer({
+          tournamentStatus: a.tournament?.status,
+          viewerAnswerJudged: !!a.judgement,
+        });
+        return {
+          id: a.id,
+          answerText: a.answerText,
+          submittedAt: a.submittedAt,
+          decision: a.judgement?.decision || null,
+          question: {
+            id: a.question.id,
+            category: a.question.category,
+            localizations: a.question.localizations.map((l) => ({
+              language: l.language,
+              questionText: l.questionText,
+              ...(mayReveal ? { correctAnswer: l.correctAnswerLocalized } : {}),
+            })),
+          },
+        };
+      }),
       pagination: {
         page,
         limit,

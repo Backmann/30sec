@@ -87,12 +87,22 @@ export class SpectatorsService {
   }
 
   // ─── Get my spectator answers for a tournament ──
+  //
+  // A viewer saves an answer only while the question is being read or
+  // answered — saveAnswer above refuses any later. So this list always
+  // contains the question running right now, and `include: { localizations:
+  // true }` handed back its correct answer: save a guess, reload, read the
+  // answer, tell a player. The columns are named explicitly instead.
   async getMyAnswers(tournamentId: string, userId: string) {
     return this.prisma.spectatorAnswer.findMany({
       where: { tournamentId, userId },
       include: {
         question: {
-          include: { localizations: true },
+          select: {
+            id: true,
+            category: true,
+            localizations: { select: { language: true, questionText: true } },
+          },
         },
       },
       orderBy: { createdAt: 'asc' },
@@ -201,7 +211,11 @@ export class SpectatorsService {
       include: {
         tournament: { select: { id: true, title: true, type: true } },
         question: {
-          include: { localizations: true },
+          select: {
+            id: true,
+            category: true,
+            localizations: { select: { language: true, questionText: true } },
+          },
         },
       },
       orderBy: { createdAt: 'desc' },

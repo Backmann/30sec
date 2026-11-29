@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
 
 @Injectable()
 export class VotesService {
@@ -102,13 +103,23 @@ export class VotesService {
       }
     }
 
+    // This endpoint has no guard at all — the results of a finished match are
+    // public on purpose, answers included, because that is the archive people
+    // link to. But `isUsed` turns true the moment the host LAUNCHES a
+    // question, and this list is built from `isUsed`. So while a question was
+    // being read aloud, anyone — not even signed in — could fetch this and
+    // read its answer. One unauthenticated GET and the match was over.
+    //
+    // Answers travel only once the match is no longer running.
+    const mayReveal = mayRevealCorrectAnswer({ tournamentStatus: tournament.status });
+
     const items = tqs.map((tq: any) => ({
       questionId: tq.questionId,
       orderIndex: tq.orderIndex,
       localizations: tq.question.localizations.map((l: any) => ({
         language: l.language,
         questionText: l.questionText,
-        correctAnswer: l.correctAnswerLocalized,
+        ...(mayReveal ? { correctAnswer: l.correctAnswerLocalized } : {}),
       })),
       questionImages: tq.question.questionImages || [],
       creator: tq.question.creator

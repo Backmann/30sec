@@ -9,6 +9,7 @@ import { EmailVerifiedGuard } from '../common/guards/email-verified.guard';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
 
 @Controller('tournaments')
 export class TournamentsController {
@@ -96,10 +97,17 @@ export class TournamentsController {
   @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN')
   @Get(':id/live-state')
   getLiveState(@Param('id') id: string, @Request() req) { return this.tournamentsService.getLiveState(id, req.user.sub); }
-  // Public endpoint for OBS/stream — no auth, no answers leaked
+  // Public endpoint for OBS/stream. It shows the answer pictures during the
+  // judging phase — that is the reveal the audience is watching for — so it
+  // declares the exemption and getPublicLive() decides the phase itself.
   @SkipThrottle()
+  @RevealsAnswers()
   @Get(':id/public-live')
   getPublicLive(@Param('id') id: string) { return this.tournamentsService.getPublicLive(id); }
+  // Restores a player's own screen after a reload, answer included once the
+  // reveal has happened or their own answer has been ruled on. The condition
+  // lives in getGameState(), via mayRevealCorrectAnswer().
+  @RevealsAnswers()
   @UseGuards(JwtAuthGuard)
   @Get(':id/game-state')
   getGameState(@Param('id') id: string, @Request() req) { return this.tournamentsService.getGameState(id, req.user.sub); }

@@ -8,6 +8,7 @@ import { UpdateTournamentDto } from './dto/update-tournament.dto';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
 
 import { QUESTIONS_PER_TOURNAMENT, derivePhase } from '../common/game-rules';
+import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
 
 const RQ = QUESTIONS_PER_TOURNAMENT;
 
@@ -341,19 +342,29 @@ export class TournamentsService {
 
 
   // Remove correct answers from questions unless user is admin
+  /**
+   * Removes the question pool from a tournament shown to a player.
+   *
+   * This used to blank out `correctAnswerLocalized` and nothing else, which
+   * left the far bigger half of the secret in place: every question's TEXT,
+   * and `answerImages` — the pictures of the answer, which for an illustrated
+   * question are the answer. So any signed-in account could read the whole
+   * pool of a tournament before it started, questions and answers both.
+   *
+   * Blanking more fields would only have moved the line. A player's screen
+   * has no use for the pool at all: the game page reads status, title, startAt
+   * and participants, and the question arrives over the socket when the host
+   * launches it. So the pool does not travel — only its size, which is what a
+   * progress indicator wants.
+   */
   private sanitizeQuestions(tournamentData: any, isAdmin: boolean) {
     if (isAdmin) return tournamentData;
     if (tournamentData.tournamentQuestions) {
-      tournamentData.tournamentQuestions = tournamentData.tournamentQuestions.map((tq: any) => ({
-        ...tq,
-        question: tq.question ? {
-          ...tq.question,
-          localizations: tq.question.localizations?.map((l: any) => ({
-            ...l,
-            correctAnswerLocalized: undefined,
-          })),
-        } : tq.question,
-      }));
+      return {
+        ...tournamentData,
+        questionsCount: tournamentData.tournamentQuestions.length,
+        tournamentQuestions: [],
+      };
     }
     return tournamentData;
   }
@@ -832,29 +843,44 @@ export class TournamentsService {
       });
     }
 
-    // Get all answers for current question (admin)
-    let allAnswers: any[] = [];
-    if (lastUsed) {
-      allAnswers = await this.prisma.answer.findMany({
-        where: { tournamentId, questionId: lastUsed.questionId },
-        include: { user: { include: { profile: { select: { nickname: true } } } }, judgement: true },
-        orderBy: { submittedAt: 'asc' },
-      });
-    }
-
     // Get realtime phase from gateway
     const gameState = this.realtime.getGameState(tournamentId);
     const { phase, timerSeconds } = derivePhase(Date.now(), gameState);
 
-    // Load user role to decide if correct answer should be exposed
+    // Role comes from the database, not from the token: a demoted account must
+    // not keep seeing answers until its access token expires.
     const currentUser = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { role: true },
     });
-    const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPERADMIN';
-    // Show correct answer only when: admin, OR judging phase, OR user already answered and got judgement
     const userAlreadyJudged = !!(myAnswer && myAnswer.judgement);
-    const canSeeCorrectAnswer = isAdmin || phase === 'judging' || userAlreadyJudged;
+    const canSeeCorrectAnswer = mayRevealCorrectAnswer({
+      role: currentUser?.role,
+      phase,
+      tournamentStatus: tournament.status,
+      viewerAnswerJudged: userAlreadyJudged,
+    });
+
+    // Every player's answer to the current question.
+    //
+    // The comment here used to say "(admin)" while the route behind it was
+    // @UseGuards(JwtAuthGuard) — any signed-in account at all. So during the
+    // answering window a second account could read what the fastest player had
+    // just typed and submit it as its own. Nothing about that needed skill:
+    // one GET, no admin anything.
+    //
+    // Other people's answers now travel only once the reveal has happened,
+    // and only those already ruled on — the same rule the public live feed
+    // uses. A player's own answer is returned separately, in `myAnswer`.
+    let allAnswers: any[] = [];
+    if (lastUsed && canSeeCorrectAnswer) {
+      const rows = await this.prisma.answer.findMany({
+        where: { tournamentId, questionId: lastUsed.questionId },
+        include: { user: { include: { profile: { select: { nickname: true } } } }, judgement: true },
+        orderBy: { submittedAt: 'asc' },
+      });
+      allAnswers = rows.filter((a) => a.userId === userId || a.judgement);
+    }
 
     return {
       status: tournament.status,

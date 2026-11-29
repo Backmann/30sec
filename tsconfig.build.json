@@ -3,5 +3,11 @@
   "compilerOptions": {
     "outDir": "./dist"
   },
-  "exclude": ["node_modules", "dist", "test", "**/*spec.ts"]
+  // "test" alone matches only a top-level ./test directory, so the helpers in
+  // apps/api/test were being compiled into the production bundle:
+  // dist/apps/api/test/setup-integration.js calls beforeAll() at module level
+  // and the image has no jest. Nothing requires it, so nothing broke — but
+  // shipping test fixtures into production is a trap waiting for the day
+  // something does import one.
+  "exclude": ["node_modules", "dist", "test", "**/test/**", "**/*spec.ts"]
 }
