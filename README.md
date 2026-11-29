@@ -305,8 +305,10 @@ this as a promise:
   a model.
 - **No scheduler.** Delayed work is BullMQ only; queue entries carry a
   30-day TTL that nothing currently enforces.
-- **The web client has no tests.** The API does — see below — but nothing
-  covers the pages, and the pages are where most of this year's bugs were.
+- **The web client's tests cover `src/lib` only.** The modules that make a
+  decision — the socket URL, the locale, the post-login redirect, the API
+  client's token renewal — are covered; no test renders a page yet, and the
+  pages are where most of this year's bugs were.
 - **No OpenAPI/Swagger UI**, despite the dependency being present.
 - **Push notifications** exist in the channel enum only. Delivery is in-app
   and e-mail.
@@ -401,8 +403,9 @@ counts, disk usage, process uptime and memory — for administrators only.
 Two suites, split by what they need.
 
 **Unit tests** cover the rules of a match — the win condition, phase
-derivation, accuracy, rank thresholds, and the redaction of credentials from
-the admin audit log. They need no database, no Redis and no network:
+derivation, accuracy, rank thresholds — the redaction of credentials from the
+admin audit log, the rule that decides when a correct answer may be shown, and
+the CORS origin. They need no database, no Redis and no network:
 
 ```bash
 npm test
@@ -412,11 +415,32 @@ They also run inside the Docker build, before compilation. A failing rule
 stops the image from being produced, so broken match logic cannot reach the
 server. That is the only gate on this project, and it is deliberate.
 
+One of them is not about a rule at all. `route-inventory.spec.ts` reads every
+controller with the TypeScript compiler, works out each route's effective
+guards and roles the way Nest would, and compares the set of routes reachable
+without a token against a list written down in the test with the reason for
+each one. A new public route fails the build until somebody adds it to that
+list. It also refuses three pairings that are always a mistake: `@Roles`
+without an authenticating guard, `@Roles` together with
+`OptionalJwtAuthGuard`, and two handlers on the same method and path. The
+dangerous route is never the one somebody wrote a test for — it is the
+nineteenth controller with a guard missing from one method out of six, which
+fails nothing and looks fine in review.
+
 **Integration tests** run against a throwaway Postgres and cover what only a
 real database can show: that statistics rebuild from judgements rather than
 from counters, that an undo reopens a finished match, that achievements are
 granted alongside the score, and that the schema's own cascades and
 constraints hold.
+
+One of them states a property rather than checking fields.
+`answer-disclosure.int-spec.ts` plants a sentinel answer in a live match,
+leaves it in the state where everything is at stake — question launched, clock
+running, nothing judged — and then looks for that sentinel in everything a
+player or a visitor can ask for, whatever shape the response has. The second
+half asserts the opposite: that the answer is still there for the host, at the
+reveal, for a player whose own answer has been ruled on, and in the archive of
+a finished match. A redactor that hides everything is a different bug.
 
 ```bash
 ./scripts/test-integration.sh
