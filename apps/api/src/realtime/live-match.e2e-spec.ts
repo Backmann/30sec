@@ -595,6 +595,27 @@ describe('a match, played end to end', () => {
     const previousWindow = process.env.ANSWERING_MS;
     process.env.ANSWERING_MS = '4000';
     try {
+      // Imported here rather than at the top of the file: the gateway reads
+      // APP_URL in its decorator, which runs at import time, and the harness
+      // sets the environment before it loads the application.
+      const { GameGateway } = await import('./game.gateway');
+      const { LiveViewService } = await import('./live-view.service');
+      const gateway = api.app.get(GameGateway);
+      const liveView = api.app.get(LiveViewService);
+
+      // Everybody in the room has to be an audience. If this is ever empty,
+      // nothing is pushed to anybody and every screen quietly keeps showing
+      // whatever it last knew — which is the failure this whole view model
+      // exists to make impossible.
+      const audiences = gateway.liveAudiences(tournamentId);
+      expect(audiences.length).toBeGreaterThan(0);
+      expect(audiences.some((a: any) => a.role === 'ADMIN')).toBe(true);
+
+      // Awaited, not fired and forgotten: in the application a failed push
+      // must not break a match, so it is caught and logged — and a log is
+      // exactly where this would hide. Here it is a failed test.
+      await liveView.push(tournamentId);
+
       const questionId = questionIds[8];
       const baseline = players.map((p) => p.watcher.all('live_view').length);
       const hostBaseline = host.watcher.all('live_view').length;
