@@ -24,6 +24,15 @@ module.exports = {
   maxWorkers: 1,
   setupFilesAfterEnv: ['<rootDir>/apps/api/test/setup-integration.ts'],
   transform: {
-    '^.+\\.ts$': ['ts-jest', { diagnostics: { warnOnly: true } }],
+    // Diagnostics are fatal rather than warnings.
+    //
+    // They were warnings, and that made a test that does not type-check pass
+    // anyway. It bit on 30.11.2026: two services gained a constructor
+    // dependency, an integration spec went on building them by hand with the
+    // old argument list, and the suite stayed green — one of the two paths
+    // silently stopped running because the missing dependency threw a
+    // TypeError that the code around it swallowed. A type error in a test is
+    // a broken test, and this is the deploy gate.
+    '^.+\\.ts$': ['ts-jest', { diagnostics: { warnOnly: false } }],
   },
 };
