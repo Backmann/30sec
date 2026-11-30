@@ -240,19 +240,25 @@ describe('a whole match, with the process dying in the middle', () => {
         expect(ruled.status).toBeLessThan(300);
       }
 
-      // Either everybody has been judged and the reveal has already gone, or
-      // the clock still has to close it. Both ends arrive here.
+      // Wait for the question to be over for everybody who was playing it.
+      //
+      // Counted per player, not as "nothing is unjudged": the players who
+      // said nothing have no answer row at all until the clock creates one,
+      // so an absence of unjudged answers is also what a question looks like
+      // halfway through — which is how this first ran straight into the next
+      // launch and was refused for the right reason.
       const waitUntil = Date.now() + 20_000;
+      let settled = 0;
       while (Date.now() < waitUntil) {
-        const unjudged = await api.prisma.answer.count({
-          where: { tournamentId, questionId: questionIds[q], judgement: null },
+        settled = await api.prisma.judgement.count({
+          where: {
+            answer: { tournamentId, questionId: questionIds[q], userId: { in: [...active] } },
+          },
         });
-        const answers = await api.prisma.answer.count({
-          where: { tournamentId, questionId: questionIds[q] },
-        });
-        if (unjudged === 0 && answers > 0) break;
+        if (settled >= active.size) break;
         await new Promise((r) => setTimeout(r, 100));
       }
+      expect(settled).toBe(active.size);
 
       revealsSeen += 1;
     }
