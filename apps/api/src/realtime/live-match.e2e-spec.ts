@@ -224,6 +224,26 @@ describe('a match, played end to end', () => {
     }
   });
 
+  it('ends the question the moment the answer is revealed', async () => {
+    // All four were judged inside the answering window, so the reveal came
+    // early — and a question that has shown its answer is over. Until this
+    // was fixed the clock kept running underneath it: players watched a
+    // countdown tick away below an answer they had already been given, the
+    // lock arrived after the reveal rather than before it, and the host was
+    // refused the next question for the rest of a window with nothing left in
+    // it. The assertion is the order, which is the same order the clock path
+    // has always produced.
+    for (const p of players) {
+      const reveal = p.watcher.first('judgements_revealed');
+      const locked = p.watcher.first('question_locked');
+      expect(reveal).toBeDefined();
+      expect(locked).toBeDefined();
+      expect(locked!.at).toBeLessThanOrEqual(reveal!.at);
+      expect(p.watcher.all('timer_tick').filter((e) => e.at > reveal!.at)).toHaveLength(0);
+      expect(p.watcher.all('phase_changed').filter((e) => e.at > reveal!.at)).toHaveLength(0);
+    }
+  });
+
   it('agrees with the host\'s screen about the phase', async () => {
     // The two transports, compared directly. The host polls; the players are
     // pushed to. If these ever disagree, people in the same match see
@@ -317,26 +337,54 @@ describe('a match, played end to end', () => {
     expect(JSON.stringify(restored.payload)).not.toContain(SENTINEL(5));
 
     latecomer.disconnect();
+
+    // Nobody answered this one either, so leave it the way the previous case
+    // left its question: closed by its own clock, with the reveal out.
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 5)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 5)));
   });
 
   it('refuses to launch a question over one that is still open', async () => {
-    // How this was found: an earlier version of the test above failed before
+    // How this was found: an earlier version of the case above failed before
     // its waits, so the next case launched while that question was still
     // running. The reveal never came and nothing said why — the pending
     // buffer had been wiped and the timers re-armed under it. One impatient
     // click does the same thing in a live match.
-    const again = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
-    expect(again.status).toBe(400);
-    expect(JSON.stringify(again.body)).toContain('ещё идёт');
+    //
+    // A longer answering window for this one question. Everywhere else 600ms
+    // is plenty, but here the thing being measured is a second click arriving
+    // while the first question is open, and a question that ends between the
+    // two requests would turn a real refusal into a passing launch.
+    const previousWindow = process.env.ANSWERING_MS;
+    process.env.ANSWERING_MS = '4000';
+    try {
+      const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+      expect(launched.status).toBeLessThan(300);
+      await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 6)));
 
-    // The question underneath is untouched: it still closes itself and still
-    // reveals, as if nobody had clicked.
-    await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 5)));
-    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 5)));
+      const again = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+      expect(again.status).toBe(400);
+      expect(JSON.stringify(again.body)).toContain('ещё идёт');
+
+      // The question underneath is untouched: it still closes itself and still
+      // reveals, as if nobody had clicked.
+      await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 6)));
+      await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 6)));
+
+      // Six questions, six locks, six reveals — no more. Both ways a question
+      // can end now go through the same closing step, and this is what says
+      // it only ever fires once per question.
+      for (const p of players) {
+        expect(p.watcher.all('question_locked')).toHaveLength(6);
+        expect(p.watcher.all('judgements_revealed')).toHaveLength(6);
+      }
+    } finally {
+      process.env.ANSWERING_MS = previousWindow;
+    }
 
     // And once it is over, the next one launches normally.
     const next = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
     expect(next.status).toBeLessThan(300);
-    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 6)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 7)));
   });
 });

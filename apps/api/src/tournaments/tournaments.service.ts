@@ -294,8 +294,12 @@ export class TournamentsService {
     //
     // Judging is deliberately not a reason to refuse — the host may well be
     // still ruling on the last question when they start the next one.
+    // "Open" is both halves: the clock has not run out AND the question has
+    // not already been closed early by its reveal. Without the second half
+    // the host is locked out of their own match for the rest of a window that
+    // everybody has already finished with.
     const current = this.realtime.getGameState(tournamentId);
-    if (current) {
+    if (current && current.phase !== 'locked') {
       const { phase } = derivePhase(Date.now(), current);
       if (phase === 'reading' || phase === 'answering') {
         throw new BadRequestException(
