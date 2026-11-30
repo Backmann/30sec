@@ -34,9 +34,31 @@ import { TournamentRequestsModule } from './tournament-requests/tournament-reque
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
+      /**
+       * The budget one address gets per minute.
+       *
+       * It was 60, and a tournament is played by a room of people who are
+       * usually behind one address. Count what that room spends in a minute:
+       * a player's screen asks for the tournament and the game state once per
+       * question and submits one answer — three requests a question, so eight
+       * players are about thirty a minute. A spectator's screen polls every
+       * four seconds, which is fifteen a minute each. Four spectators on the
+       * same wifi and the room is over sixty — and what gets refused is
+       * whatever happens next, which can be somebody's answer.
+       *
+       * So the default is four times what it was. It still refuses a flood,
+       * and the routes worth protecting tightly — signing in, registering,
+       * resetting a password — carry their own much smaller limits of five or
+       * three a minute, which this does not touch.
+       *
+       * The proper fix is a budget per account rather than per address, which
+       * needs the limiter to know who is asking before the authentication
+       * guard has run. Until then this is the number that keeps a room of
+       * eight from running out of it.
+       */
       useFactory: (config: ConfigService) => ([{
         ttl: (config.get<number>('RATE_LIMIT_TTL') || 60) * 1000,
-        limit: config.get<number>('RATE_LIMIT_LIMIT') || 60,
+        limit: config.get<number>('RATE_LIMIT_LIMIT') || 240,
       }]),
     }),
     PrismaModule,
