@@ -98,8 +98,14 @@ export class TournamentsController {
     return this.tournamentsService.getAdminSummary(id);
   }
 
+  // The judge's only window onto the match. It carries the answers, which is
+  // precisely what a judge is for — answer-disclosure.ts has counted JUDGE
+  // among the privileged roles all along. Everything that CHANGES the match
+  // stays with the host below: a judge who is handed this screen cannot start
+  // a tournament, launch a question, extend the reading or finish the match,
+  // and tournaments-roles.spec.ts holds that split still.
   @SkipThrottle()
-  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN', 'JUDGE')
   @Get(':id/live-state')
   getLiveState(@Param('id') id: string, @Request() req) { return this.tournamentsService.getLiveState(id, req.user.sub); }
   // Public endpoint for OBS/stream. It shows the answer pictures during the
