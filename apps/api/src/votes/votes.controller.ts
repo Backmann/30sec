@@ -3,6 +3,7 @@ import { VotesService } from './votes.service';
 import { EmailVerifiedGuard } from '../common/guards/email-verified.guard';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
+import { CastVoteDto } from './dto/cast-vote.dto';
 
 @Controller('votes')
 export class VotesController {
@@ -20,7 +21,7 @@ export class VotesController {
   // Authorized: cast or toggle vote
   @UseGuards(JwtAuthGuard, EmailVerifiedGuard)
   @Post()
-  cast(@Body() dto: { tournamentId: string; questionId: string }, @Request() req) {
+  cast(@Body() dto: CastVoteDto, @Request() req) {
     return this.votes.castVote(req.user.sub, dto.tournamentId, dto.questionId);
   }
 
