@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { GameGateway } from './game.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameStateStore } from './game-state.store';
-import { deriveMatchStatus } from '../common/game-rules';
+import { deriveMatchStatus, questionTimings } from '../common/game-rules';
 
 @Injectable()
 export class RealtimeService implements OnModuleInit {
@@ -174,10 +174,13 @@ export class RealtimeService implements OnModuleInit {
     localizations: { language: string; questionText: string }[];
     questionImages?: any[];
   }) {
-    // Store current question state for reconnect
+    // Store current question state for reconnect. The durations come from
+    // game-rules — where they were declared, tested and ignored while these
+    // two lines held the real numbers.
+    const { readingMs, answeringMs } = questionTimings();
     const startedAt = Date.now();
-    const readingEndsAt = startedAt + 20000;
-    const answeringEndsAt = startedAt + 50000;
+    const readingEndsAt = startedAt + readingMs;
+    const answeringEndsAt = readingEndsAt + answeringMs;
 
     this.gateway.setGameState(tournamentId, {
       questionId: data.questionId,

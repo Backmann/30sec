@@ -28,3 +28,17 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  # The live-match test boots the whole application, and the whole application
+  # needs Redis: the queues connect at startup, and the game state is mirrored
+  # there so a restart mid-question does not lose the question. Same rules as
+  # the database above — no published port, nothing on disk.
+  redis-test:
+    image: redis:7-alpine
+    container_name: 30sec-redis-test
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      timeout: 3s
+      retries: 15

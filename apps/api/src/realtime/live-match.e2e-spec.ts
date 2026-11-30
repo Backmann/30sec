@@ -1,0 +1,318 @@
+import { LiveApi, Watcher, asUser, startLiveApi, truncateAll } from '../../test/live-harness';
+
+/**
+ * A whole match, played against the real API by real clients.
+ *
+ * Everything here runs the way it runs in production: the Nest application
+ * with its global pipeline, the websocket gateway, Redis-backed game state,
+ * the server's own timers, and socket.io clients standing in for four
+ * players, a spectator, a signed-in onlooker and the host's screen. Only the
+ * clock is different — a question lasts 600ms instead of 50 seconds, through
+ * READING_MS and ANSWERING_MS.
+ *
+ * What it is for. The live game is fed by two transports: the player's screen
+ * listens on the socket, the host's screen polls GET /live-state, and neither
+ * one feeds every screen. A bug in either is invisible on the other — the
+ * server stays healthy, the unit tests stay green, and the people in the
+ * match see different things. No test below this level can see that, because
+ * no test below this level has two clients.
+ */
+
+jest.setTimeout(120_000);
+
+const SENTINEL = (i: number) => `ВЕРНЫЙ-ОТВЕТ-${i}-7f3c91`;
+const QUESTIONS = 6;
+
+interface Player {
+  id: string;
+  nickname: string;
+  token: string;
+  watcher: Watcher;
+  http: ReturnType<typeof asUser>;
+}
+
+describe('a match, played end to end', () => {
+  let api: LiveApi;
+  let host: { token: string; http: ReturnType<typeof asUser>; watcher: Watcher };
+  let players: Player[];
+  let spectator: Watcher;
+  /** Signed in, not playing, watching nothing in particular. */
+  let onlooker: Watcher;
+  let tournamentId: string;
+  let questionIds: string[];
+
+  beforeAll(async () => {
+    api = await startLiveApi();
+    await truncateAll(api.prisma);
+
+    const { prisma, url } = api;
+
+    const adminUser = await prisma.user.create({
+      data: {
+        email: 'host@example.invalid',
+        passwordHash: 'x',
+        role: 'ADMIN',
+        isEmailVerified: true,
+        profile: { create: { nickname: 'host' } },
+      },
+    });
+    const hostToken = await api.tokenFor(adminUser.id, adminUser.email, 'ADMIN');
+
+    const tournament = await prisma.tournament.create({
+      data: {
+        title: 'Проверочный матч',
+        type: 'WEEKLY',
+        status: 'SCHEDULED',
+        createdBy: adminUser.id,
+        startAt: new Date(),
+      },
+    });
+    tournamentId = tournament.id;
+
+    questionIds = [];
+    for (let i = 0; i < QUESTIONS; i++) {
+      const question = await prisma.question.create({
+        data: {
+          category: 'LOGIC',
+          status: 'ACTIVE',
+          createdBy: adminUser.id,
+          localizations: {
+            create: {
+              language: 'ru',
+              questionText: `Вопрос номер ${i + 1}`,
+              correctAnswerLocalized: SENTINEL(i + 1),
+            },
+          },
+        },
+      });
+      await prisma.tournamentQuestion.create({
+        data: { tournamentId, questionId: question.id, orderIndex: i, isUsed: false },
+      });
+      questionIds.push(question.id);
+    }
+
+    players = [];
+    for (const nickname of ['first', 'second', 'third', 'fourth']) {
+      const user = await prisma.user.create({
+        data: {
+          email: `${nickname}@example.invalid`,
+          passwordHash: 'x',
+          role: 'USER',
+          isEmailVerified: true,
+          profile: { create: { nickname } },
+        },
+      });
+      await prisma.tournamentParticipant.create({
+        data: { userId: user.id, tournamentId, matchStatus: 'PLAYING' },
+      });
+      const token = await api.tokenFor(user.id, user.email, 'USER');
+      players.push({
+        id: user.id,
+        nickname,
+        token,
+        http: asUser(url, token),
+        watcher: await Watcher.connect(url, nickname, token),
+      });
+    }
+
+    const onlookerUser = await prisma.user.create({
+      data: {
+        email: 'onlooker@example.invalid',
+        passwordHash: 'x',
+        role: 'USER',
+        isEmailVerified: true,
+        profile: { create: { nickname: 'onlooker' } },
+      },
+    });
+    const onlookerToken = await api.tokenFor(onlookerUser.id, onlookerUser.email, 'USER');
+
+    host = {
+      token: hostToken,
+      http: asUser(url, hostToken),
+      watcher: await Watcher.connect(url, 'host', hostToken),
+    };
+    spectator = await Watcher.connect(url, 'spectator');
+    onlooker = await Watcher.connect(url, 'onlooker', onlookerToken);
+
+    for (const p of players) p.watcher.joinTournament(tournamentId);
+    spectator.joinTournament(tournamentId);
+    onlooker.joinTournament(tournamentId);
+    host.watcher.joinTournament(tournamentId);
+    host.watcher.joinAdmin(tournamentId);
+    await new Promise((r) => setTimeout(r, 200));
+
+    const started = await host.http.post(`/tournaments/${tournamentId}/start`);
+    expect(started.status).toBeLessThan(300);
+  });
+
+  afterAll(async () => {
+    for (const p of players ?? []) p.watcher.disconnect();
+    spectator?.disconnect();
+    onlooker?.disconnect();
+    host?.watcher.disconnect();
+    await api?.stop();
+  });
+
+  /** Launch, let everyone answer, let the host rule, wait for the reveal. */
+  async function playQuestion(index: number, opts: { someoneStaysSilent?: boolean } = {}) {
+    const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(launched.status).toBeLessThan(300);
+
+    await Promise.all(players.map((p) => p.watcher.waitFor('question_started')));
+
+    const answering = opts.someoneStaysSilent ? players.slice(0, -1) : players;
+    for (const [i, p] of answering.entries()) {
+      // The first player answers while the question is still being read —
+      // allowed on purpose, and worth a point of its own.
+      if (i > 0) await new Promise((r) => setTimeout(r, 60));
+      const sent = await p.http.post('/answers/submit', {
+        tournamentId,
+        questionId: questionIds[index],
+        answerText: i === 0 ? SENTINEL(index + 1) : `догадка ${p.nickname}`,
+      });
+      expect(sent.status).toBeLessThan(300);
+    }
+
+    // The host judges from the screen they actually use.
+    const state = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    expect(state.status).toBe(200);
+    for (const answer of state.body.currentAnswers) {
+      const decision = answer.answerText === SENTINEL(index + 1) ? 'ACCEPTED' : 'REJECTED';
+      const ruled = await host.http.post('/judgements', { answerId: answer.id, decision });
+      expect(ruled.status).toBeLessThan(300);
+    }
+
+    await Promise.all(players.map((p) => p.watcher.waitFor('judgements_revealed', 8000)));
+    return state.body;
+  }
+
+  it('reaches every screen when the host launches a question', async () => {
+    await playQuestion(0);
+
+    for (const p of players) {
+      expect(p.watcher.all('question_started')).toHaveLength(1);
+      expect(p.watcher.first('question_started')!.payload.localizations[0].questionText).toBe(
+        'Вопрос номер 1',
+      );
+    }
+    expect(spectator.all('question_started')).toHaveLength(1);
+  });
+
+  it('never shows the answer to anyone before the reveal', async () => {
+    // The property, over the wire, for every screen: the moment the sentinel
+    // first appears in what a client was sent is never earlier than the
+    // moment that client was told the question is revealed.
+    for (const watcher of [...players.map((p) => p.watcher), spectator, onlooker]) {
+      const leak = watcher.seen.find((e) => JSON.stringify(e.payload ?? '').includes(SENTINEL(1)));
+      const reveal = watcher.first('judgements_revealed');
+      if (!leak) continue;
+      expect(reveal).toBeDefined();
+      expect(leak.at).toBeGreaterThanOrEqual(reveal!.at);
+    }
+  });
+
+  it('never shows one player another player\'s answer before the reveal', async () => {
+    // One signed-in account could read everybody's answers mid-question
+    // through game-state until yesterday. This is the same question asked of
+    // the socket: the onlooker is signed in, in the room, and playing nothing.
+    const before = onlooker.seen.filter((e) => e.name !== 'judgements_revealed');
+    const transcript = JSON.stringify(before);
+    for (const p of players.slice(1)) {
+      expect(transcript).not.toContain(`догадка ${p.nickname}`);
+    }
+  });
+
+  it('agrees with the host\'s screen about the phase', async () => {
+    // The two transports, compared directly. The host polls; the players are
+    // pushed to. If these ever disagree, people in the same match see
+    // different games.
+    const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(launched.status).toBeLessThan(300);
+    await Promise.all(players.map((p) => p.watcher.waitFor('question_started')));
+
+    const seenByHost = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    const seenByPlayer = await players[0].http.get(`/tournaments/${tournamentId}/game-state`);
+
+    expect(seenByHost.body.phase).toBe(seenByPlayer.body.phase);
+    expect(seenByHost.body.currentQuestion.questionId).toBe(seenByPlayer.body.question?.id);
+
+    // Let this one run out on its own, with nobody answering: the deadline
+    // must close the question and release the reveal by itself.
+    await Promise.all(players.map((p) => p.watcher.waitFor('question_locked', 8000)));
+    await Promise.all(players.map((p) => p.watcher.waitFor('judgements_revealed', 8000)));
+  });
+
+  it('rules against everyone who said nothing, once the clock runs out', async () => {
+    const answers = await api.prisma.answer.findMany({
+      where: { tournamentId, questionId: questionIds[1] },
+      include: { judgement: true },
+    });
+    expect(answers).toHaveLength(players.length);
+    for (const a of answers) {
+      expect(a.answerText).toBe('');
+      expect(a.judgement?.decision).toBe('REJECTED');
+      expect(a.judgement?.reasonCode).toBe('NO_ANSWER');
+    }
+  });
+
+  it('records an answer given while the question was still being read', async () => {
+    const early = await api.prisma.answer.findFirst({
+      where: { tournamentId, questionId: questionIds[0], userId: players[0].id },
+    });
+    expect(early?.answeredDuringReading).toBe(true);
+
+    const later = await api.prisma.answer.findFirst({
+      where: { tournamentId, questionId: questionIds[0], userId: players[1].id },
+    });
+    expect(later?.answeredDuringReading).toBe(false);
+  });
+
+  it('reveals once per question, to everyone, in the same order', async () => {
+    await playQuestion(2);
+    await playQuestion(3, { someoneStaysSilent: true });
+
+    for (const p of players) {
+      expect(p.watcher.all('judgements_revealed')).toHaveLength(4);
+    }
+    expect(spectator.all('judgements_revealed')).toHaveLength(4);
+  });
+
+  it('keeps every score equal to the rulings behind it', async () => {
+    // The invariant worth having: a score is not a number somebody maintains,
+    // it is a count of accepted answers. Asserted against the real rows after
+    // a real match rather than against a stub.
+    const participants = await api.prisma.tournamentParticipant.findMany({
+      where: { tournamentId },
+    });
+    expect(participants).toHaveLength(players.length);
+
+    for (const participant of participants) {
+      const judged = await api.prisma.judgement.findMany({
+        where: { answer: { tournamentId, userId: participant.userId } },
+        select: { decision: true },
+      });
+      const accepted = judged.filter((j) => j.decision === 'ACCEPTED').length;
+      const rejected = judged.length - accepted;
+
+      expect(participant.currentScoreUser).toBe(accepted);
+      expect(participant.currentScoreSystem).toBe(rejected);
+    }
+  });
+
+  it('tells a screen that joins mid-question where the question already is', async () => {
+    const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(launched.status).toBeLessThan(300);
+    await players[0].watcher.waitFor('question_started');
+
+    const latecomer = await Watcher.connect(api.url, 'latecomer');
+    latecomer.joinTournament(tournamentId);
+    const restored = await latecomer.waitFor('game_state_restore', 5000);
+
+    expect(restored.payload.questionId).toBe(questionIds[4]);
+    expect(['reading', 'answering', 'locked']).toContain(restored.payload.phase);
+    // And the restore carries the question without carrying the answer.
+    expect(JSON.stringify(restored.payload)).not.toContain(SENTINEL(5));
+
+    latecomer.disconnect();
+  });
+});
