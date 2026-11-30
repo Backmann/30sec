@@ -9,7 +9,13 @@ import { RealtimeService } from '../realtime/realtime.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { QueueService } from '../queues/queue.service';
 import { JudgeAnswerDto } from './dto/judge-answer.dto';
+import { JudgeGroupDto } from './dto/judge-group.dto';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
+import {
+  EXACT_MATCH_REASON,
+  autoAcceptEnabled,
+  matchesReference,
+} from '../common/answer-matching';
 import {
   MAX_SCORE,
   QUESTIONS_PER_TOURNAMENT,
@@ -181,6 +187,130 @@ export class JudgementsService {
         matchStatus,
       },
     };
+  }
+
+  /**
+   * One decision for every player who gave the same answer.
+   *
+   * This is the host's side of grouping: the screen shows distinct answers
+   * with the players behind them, and a single click settles the group. At
+   * eight players a question that everybody answered the same way costs one
+   * decision instead of eight.
+   *
+   * Two things it deliberately does not do.
+   *
+   * It is not one transaction. Each ruling is the same twelve-to-eighteen
+   * writes `judge()` has always made, and wrapping them in a transaction is
+   * the score-as-derived-state change, which is a separate and larger piece
+   * of work. If one fails halfway, the rulings already made stand, the rest
+   * stay pending, and the response says exactly which — so the host's screen
+   * shows a smaller group rather than a wrong total.
+   *
+   * It does not refuse the whole group because one answer is already ruled
+   * on. During a live question an answer can be judged by hand a moment
+   * before the group click lands; those are skipped and reported, because
+   * refusing everything would leave the host to work out which one it was.
+   */
+  async judgeGroup(dto: JudgeGroupDto, judgeId: string) {
+    const answers = await this.prisma.answer.findMany({
+      where: { id: { in: dto.answerIds } },
+      include: { judgement: true },
+      orderBy: { submittedAt: 'asc' },
+    });
+
+    const missing = dto.answerIds.filter((id) => !answers.some((a) => a.id === id));
+    if (missing.length > 0) throw new NotFoundException('Часть ответов не найдена');
+
+    // One decision belongs to one question. A request mixing questions or
+    // tournaments is a bug on the screen, not something to half-apply.
+    const questions = new Set(answers.map((a) => `${a.tournamentId}:${a.questionId}`));
+    if (questions.size > 1) {
+      throw new BadRequestException('Ответы относятся к разным вопросам');
+    }
+
+    const pending = answers.filter((a) => !a.judgement);
+    const skipped = answers.filter((a) => a.judgement).map((a) => a.id);
+    if (pending.length === 0) {
+      throw new BadRequestException('Все ответы в этой группе уже оценены');
+    }
+
+    const decided: Array<{ answerId: string; userId: string; scoreUser: number; scoreSystem: number }> = [];
+    const failed: Array<{ answerId: string; error: string }> = [];
+
+    // Sequential on purpose: the synchronized reveal fires when every active
+    // player has been ruled on, and it counts participants from the database.
+    // Running these in parallel races that count against itself.
+    for (const answer of pending) {
+      try {
+        const result = await this.judge(
+          { answerId: answer.id, decision: dto.decision, reasonCode: dto.reasonCode } as JudgeAnswerDto,
+          judgeId,
+        );
+        decided.push({
+          answerId: answer.id,
+          userId: answer.userId,
+          scoreUser: result.score.user,
+          scoreSystem: result.score.system,
+        });
+      } catch (err: any) {
+        failed.push({ answerId: answer.id, error: err?.message ?? 'не удалось оценить' });
+      }
+    }
+
+    return { decided, skipped, failed };
+  }
+
+  /**
+   * Accept an answer that matches the question's reference answer exactly,
+   * without a human.
+   *
+   * The boundary, and why it is where it is: only acceptance is ever
+   * automatic, and only on an exact match once case, spacing, ё and the
+   * writing of numbers are set aside. A wrong automatic acceptance is visible
+   * to the host in the list, labelled as automatic, and undone with one
+   * click. A wrong automatic rejection takes a point from somebody who
+   * answered correctly and is noticed much later, if at all — so rejection
+   * stays with the host, except for the empty answers the clock rules on.
+   *
+   * It is recorded under the tournament's host, the same choice the automatic
+   * rejections make, with `EXACT_MATCH` as the reason — which is what tells
+   * the screen to label it and what makes it countable afterwards.
+   *
+   * Nothing about this reaches the player: the ruling is emitted to the
+   * host's room only, and the answer itself is not revealed until everybody
+   * has been judged. A player who answers correctly learns nothing early.
+   */
+  async autoAcceptIfExact(answerId: string): Promise<{ accepted: boolean }> {
+    if (!autoAcceptEnabled()) return { accepted: false };
+
+    const answer = await this.prisma.answer.findUnique({
+      where: { id: answerId },
+      include: { judgement: true },
+    });
+    if (!answer || answer.judgement || !answer.answerText.trim()) return { accepted: false };
+
+    const localizations = await this.prisma.questionLocalization.findMany({
+      where: { questionId: answer.questionId },
+      select: { correctAnswerLocalized: true },
+    });
+    const references = localizations.map((l) => l.correctAnswerLocalized);
+    if (!matchesReference(answer.answerText, references)) return { accepted: false };
+
+    const tournament = await this.prisma.tournament.findUnique({
+      where: { id: answer.tournamentId },
+      select: { createdBy: true },
+    });
+
+    await this.judge(
+      {
+        answerId,
+        decision: 'ACCEPTED',
+        reasonCode: EXACT_MATCH_REASON,
+      } as JudgeAnswerDto,
+      tournament?.createdBy ?? answer.userId,
+    );
+
+    return { accepted: true };
   }
 
   // ─── Achievements earned by this ruling ─────────

@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { GameGateway } from './game.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameStateStore } from './game-state.store';
-import { deriveMatchStatus } from '../common/game-rules';
+import { deriveMatchStatus, questionTimings } from '../common/game-rules';
 
 @Injectable()
 export class RealtimeService implements OnModuleInit {
@@ -88,10 +88,8 @@ export class RealtimeService implements OnModuleInit {
           this.gateway.emitTimerTick(tournamentId, left, 'answering');
         } else {
           clearInterval(iv);
-          this.gateway.emitQuestionLocked(tournamentId);
-          this.gateway.setGamePhase(tournamentId, 'locked');
+          this.closeQuestion(tournamentId);
           this.autoRejectMissing(tournamentId, questionId);
-          this.activeTimers.delete(tournamentId);
         }
       }, 1000);
       entry.answerInterval = iv;
@@ -102,10 +100,8 @@ export class RealtimeService implements OnModuleInit {
     if (now >= answeringEndsAt) {
       // Both deadlines passed while the process was down — close it out now
       // rather than leaving players staring at a dead question.
-      this.gateway.emitQuestionLocked(tournamentId);
-      this.gateway.setGamePhase(tournamentId, 'locked');
+      this.closeQuestion(tournamentId);
       this.autoRejectMissing(tournamentId, questionId);
-      this.activeTimers.delete(tournamentId);
       return;
     }
 
@@ -174,10 +170,13 @@ export class RealtimeService implements OnModuleInit {
     localizations: { language: string; questionText: string }[];
     questionImages?: any[];
   }) {
-    // Store current question state for reconnect
+    // Store current question state for reconnect. The durations come from
+    // game-rules — where they were declared, tested and ignored while these
+    // two lines held the real numbers.
+    const { readingMs, answeringMs } = questionTimings();
     const startedAt = Date.now();
-    const readingEndsAt = startedAt + 20000;
-    const answeringEndsAt = startedAt + 50000;
+    const readingEndsAt = startedAt + readingMs;
+    const answeringEndsAt = readingEndsAt + answeringMs;
 
     this.gateway.setGameState(tournamentId, {
       questionId: data.questionId,
@@ -376,12 +375,44 @@ export class RealtimeService implements OnModuleInit {
   }
 
   /**
+   * End one question: stop its timers and lock it, once.
+   *
+   * There are two ways a question ends — the clock runs out, or everyone has
+   * been judged and the answer is revealed early — and until now only the
+   * first of them ended anything. An early reveal emitted the answer and left
+   * the timers armed: players sat watching a countdown tick away under an
+   * answer they had already been shown, and a `question_locked` arrived
+   * afterwards for a question that was visibly over. The host could not move
+   * on either, once launching over an open question was refused: they had to
+   * wait out a window that had nothing left in it.
+   *
+   * Idempotent, and ordered the same way the clock path has always been
+   * ordered — locked first, then the reveal — so the screens receive one
+   * sequence of events whichever way the question ended.
+   */
+  private closeQuestion(tournamentId: string) {
+    const entry = this.activeTimers.get(tournamentId);
+    if (entry) {
+      if (entry.readingTimeout) clearTimeout(entry.readingTimeout);
+      if (entry.answerInterval) clearInterval(entry.answerInterval);
+      this.activeTimers.delete(tournamentId);
+    }
+    if (this.gateway.getGameState(tournamentId)?.phase !== 'locked') {
+      this.gateway.emitQuestionLocked(tournamentId);
+      this.gateway.setGamePhase(tournamentId, 'locked');
+    }
+  }
+
+  /**
    * Send the buffered judgements to the entire room as one synchronized event.
    * Idempotent — safe to call from both "all judged" and "timer expired" triggers.
    */
   private flushReveal(tournamentId: string) {
     const buf = this.pendingReveals.get(tournamentId);
     if (!buf || buf.judgements.length === 0) return;
+    // The reveal is the end of the question, so end it. On the timer path this
+    // has already happened and does nothing.
+    this.closeQuestion(tournamentId);
     this.gateway.emitJudgementsRevealed(tournamentId, {
       judgements: buf.judgements,
       correctAnswer: buf.correctAnswer,

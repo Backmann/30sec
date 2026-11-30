@@ -1,12 +1,15 @@
 import {
+  ANSWERING_MS,
   MAX_SCORE,
   QUESTIONS_PER_TOURNAMENT,
+  READING_MS,
   accuracyPercent,
   answeredDuringReading,
   applyJudgement,
   derivePhase,
   deriveMatchStatus,
   isMatchOver,
+  questionTimings,
   rankForCorrectAnswers,
   wasDecisiveWin,
 } from './game-rules';
@@ -242,5 +245,42 @@ describe('rankForCorrectAnswers', () => {
   it('returns null when no rank qualifies', () => {
     expect(rankForCorrectAnswers([{ id: 'x', thresholdCorrectAnswers: 10 }], 5)).toBeNull();
     expect(rankForCorrectAnswers([], 100)).toBeNull();
+  });
+});
+
+describe('questionTimings', () => {
+  // Both constants were declared here, covered by tests, and used by nobody:
+  // the real deadlines were the numbers 20000 and 50000 inside
+  // RealtimeService. These cases are what makes them load-bearing.
+  it('is the real durations of a question by default', () => {
+    expect(questionTimings({})).toEqual({ readingMs: READING_MS, answeringMs: ANSWERING_MS });
+    expect(questionTimings({}).readingMs).toBe(20_000);
+    expect(questionTimings({}).answeringMs).toBe(30_000);
+  });
+
+  it('lets a test replay a match faster than people can play one', () => {
+    expect(questionTimings({ READING_MS: '200', ANSWERING_MS: '400' })).toEqual({
+      readingMs: 200,
+      answeringMs: 400,
+    });
+  });
+
+  it.each([['0'], ['-1'], ['abc'], [''], ['NaN'], ['Infinity']])(
+    'falls back to the real duration when the environment says %p',
+    (value) => {
+      // A misread variable must not make a question last no time at all, or
+      // forever: either would be a live match ruined by a typo in an .env.
+      expect(questionTimings({ READING_MS: value, ANSWERING_MS: value })).toEqual({
+        readingMs: READING_MS,
+        answeringMs: ANSWERING_MS,
+      });
+    },
+  );
+
+  it('takes each one on its own', () => {
+    expect(questionTimings({ READING_MS: '50' })).toEqual({
+      readingMs: 50,
+      answeringMs: ANSWERING_MS,
+    });
   });
 });

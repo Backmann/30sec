@@ -9,6 +9,8 @@ import { PlayerStatsService } from '../player-stats/player-stats.service';
 
 import { QUESTIONS_PER_TOURNAMENT, derivePhase } from '../common/game-rules';
 import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
+import { EXACT_MATCH_REASON } from '../common/answer-matching';
+import { groupAnswers, judgingLoad } from '../common/answer-grouping';
 
 const RQ = QUESTIONS_PER_TOURNAMENT;
 
@@ -282,6 +284,32 @@ export class TournamentsService {
     if (!t) throw new NotFoundException('Не найден');
     if (t.status !== 'LIVE') throw new BadRequestException('Турнир не активен');
 
+    // A question that is still open must not be launched over.
+    //
+    // Found by the end-to-end match test, which did it by accident and then
+    // could not explain the missing reveal. questionStarted() re-arms the
+    // timers and wipes the pending-reveal buffer, so the question underneath
+    // is abandoned where it stands: nobody who had not answered yet is ruled
+    // against, no reveal reaches anyone, and the scoreboard quietly stops
+    // matching the questions that were asked. In a live match that is one
+    // impatient click on "launch", and nothing on screen says what happened.
+    //
+    // Judging is deliberately not a reason to refuse — the host may well be
+    // still ruling on the last question when they start the next one.
+    // "Open" is both halves: the clock has not run out AND the question has
+    // not already been closed early by its reveal. Without the second half
+    // the host is locked out of their own match for the rest of a window that
+    // everybody has already finished with.
+    const current = this.realtime.getGameState(tournamentId);
+    if (current && current.phase !== 'locked') {
+      const { phase } = derivePhase(Date.now(), current);
+      if (phase === 'reading' || phase === 'answering') {
+        throw new BadRequestException(
+          'Текущий вопрос ещё идёт. Дождитесь окончания времени на ответ.',
+        );
+      }
+    }
+
     const next = await this.prisma.tournamentQuestion.findFirst({
       where: { tournamentId, isUsed: false }, orderBy: { orderIndex: 'asc' },
       include: { question: { include: { localizations: true, questionImages: { orderBy: { orderIndex: 'asc' } }, answerImages: { orderBy: { orderIndex: 'asc' } } } } },
@@ -438,6 +466,13 @@ export class TournamentsService {
 
     // Get all answers for current question (for judging)
     let currentAnswers: any[] = [];
+    // The same answers, grouped: distinct answers with the players behind
+    // them, so one decision settles everybody who typed the same thing.
+    // `currentAnswers` stays exactly as it was — the host's screen is still
+    // built on it, and a screen and an API that change in the same deploy are
+    // two chances to be wrong instead of one.
+    let answerGroups: any[] = [];
+    let judging = { answers: 0, groups: 0, pendingGroups: 0, saved: 0 };
     if (currentTQ) {
       const answers = await this.prisma.answer.findMany({
         where: { tournamentId, questionId: currentTQ.questionId },
@@ -457,7 +492,20 @@ export class TournamentsService {
         submittedAt: a.submittedAt,
         judged: !!a.judgement,
         decision: a.judgement?.decision || null,
+        reasonCode: a.judgement?.reasonCode || null,
+        // Needed to take a decision back. Its absence is why the host's
+        // "change decision" button could not work: with no judgement id on
+        // the screen, it called the judging route again for an answer that
+        // already had a ruling, which is refused with "Ответ уже оценён".
+        judgementId: a.judgement?.id || null,
       }));
+
+      answerGroups = groupAnswers(
+        currentAnswers,
+        currentTQ.question.localizations.map((l) => l.correctAnswerLocalized),
+        { autoReasonCode: EXACT_MATCH_REASON },
+      );
+      judging = judgingLoad(answerGroups);
     }
 
     // Spectator stats
@@ -504,6 +552,8 @@ export class TournamentsService {
         matchStatus: p.matchStatus,
       })),
       currentAnswers,
+      answerGroups,
+      judging,
       spectatorCount,
     };
   }

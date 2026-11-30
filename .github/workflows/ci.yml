@@ -8,6 +8,8 @@ name: CI
 # modules such as argon2 and the Prisma engine are the real ones) and runs:
 #   - the unit tests and the TypeScript build (inside the builder stage),
 #   - the integration tests: real Prisma against a throwaway Postgres,
+#   - a whole match played end to end against the real application, by real
+#     socket clients standing in for players, a spectator and the host,
 #   - the production stage, so a broken `npm install --omit=dev` or a missing
 #     copied file shows up here, not during a deploy.
 on:
@@ -24,6 +26,14 @@ jobs:
 
       - name: Unit tests, build and integration tests (real Postgres)
         run: sh scripts/test-integration.sh
+
+      # A whole match, played against the real application by real socket
+      # clients: four players, a spectator, an onlooker and the host's screen.
+      # The only test with more than one client, and so the only one that can
+      # notice the two transports disagreeing — which is invisible from either
+      # side alone while the server stays healthy.
+      - name: A match, played end to end (real sockets, real timers)
+        run: sh scripts/test-live.sh
 
       - name: Production image builds
         run: docker build -t 30sec-api-ci .

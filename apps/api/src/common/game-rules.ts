@@ -33,6 +33,32 @@ export const READING_MS = 20_000;
 /** How long answering stays open after reading ends, in milliseconds. */
 export const ANSWERING_MS = 30_000;
 
+/**
+ * The two durations as the game will actually use them.
+ *
+ * Both constants above existed, were covered by tests, and were used by
+ * nobody: the real deadlines were `startedAt + 20000` and `startedAt + 50000`,
+ * written as numbers inside RealtimeService. Changing the constants changed
+ * nothing; changing the numbers left the tests green. A value that looks like
+ * the single source of truth and is not one is worse than no constant at all.
+ *
+ * They are read through here now, and the environment may override them. That
+ * is not a knob for production — it is what makes a whole match testable: a
+ * replay of 23 questions at the real durations takes nineteen minutes, and at
+ * 200 and 300 milliseconds it takes seconds. The test exercises the same code
+ * path as a live match, only faster.
+ */
+export function questionTimings(env: { READING_MS?: string; ANSWERING_MS?: string } = process.env) {
+  const parse = (raw: string | undefined, fallback: number) => {
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  return {
+    readingMs: parse(env.READING_MS, READING_MS),
+    answeringMs: parse(env.ANSWERING_MS, ANSWERING_MS),
+  };
+}
+
 export type MatchOutcome = 'PLAYING' | 'WON' | 'LOST' | 'FINISHED';
 export type QuestionPhase = 'idle' | 'reading' | 'answering' | 'judging';
 export type JudgementDecision = 'ACCEPTED' | 'REJECTED';
