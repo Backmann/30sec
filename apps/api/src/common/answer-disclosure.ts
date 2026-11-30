@@ -80,6 +80,40 @@ export function mayRevealCorrectAnswer(opts: {
 }
 
 /**
+ * The same question for a view the server PUSHES, where the answer is
+ * stricter — and deliberately so.
+ *
+ * mayRevealCorrectAnswer above is the rule for a screen that asks: once
+ * answering is over nobody can gain from the answer, so a player who reloads
+ * their page during judging is given it. That is right for a request, and
+ * wrong for a push. Three reasons:
+ *
+ *   - The reveal is the moment the game is built around. A synchronised
+ *     reveal that arrives after the answer has already appeared on screen is
+ *     not a reveal.
+ *   - The clock ending and the reveal are not the same instant. The
+ *     end-to-end match caught the gap at 128ms with a 600ms question; with a
+ *     30-second answering window and a host still ruling, it is seconds.
+ *   - Automatic acceptance judges a player at the moment they submit. Their
+ *     own answer being settled is a reason to show them the answer when they
+ *     ask for it — they typed it, they know it — but not a reason to put it
+ *     on their screen while the question is still being read aloud.
+ *
+ * So a pushed view carries the answer only to whoever runs the game, once the
+ * room has been shown it, or once the match is over and the whole thing is an
+ * archive.
+ */
+export function mayShowAnswerInLiveView(opts: {
+  role?: ViewerRole;
+  tournamentStatus?: string | null;
+  revealed?: boolean;
+}): boolean {
+  if (maySeeAnswers(opts.role)) return true;
+  if (opts.tournamentStatus && opts.tournamentStatus !== 'LIVE') return true;
+  return opts.revealed === true;
+}
+
+/**
  * How deep to walk. Responses here nest at most about five levels
  * (tournament → questions → question → localizations → item); the cap exists
  * so a cycle or an unexpectedly deep structure cannot spin.

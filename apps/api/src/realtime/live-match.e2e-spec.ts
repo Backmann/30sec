@@ -429,8 +429,18 @@ describe('a match, played end to end', () => {
     // The player who guessed right is told nothing. This is the whole reason
     // automatic acceptance is safe: it happens in the host's room, and the
     // answer still waits for the synchronised reveal.
-    expect(exact.watcher.transcript()).not.toContain(SENTINEL(7));
+    //
+    // For that player the check is on the question and not on everything
+    // they were sent, because the one thing that does come back to them is
+    // their own answer text — which happens to be the correct answer, since
+    // they typed it. A blunter check cannot tell that from a leak.
+    const theirView = exact.watcher.last('live_view')?.payload;
+    expect(theirView?.question?.localizations?.[0]?.correctAnswer).toBeUndefined();
+    expect(theirView?.question?.answerImages).toEqual([]);
+    expect(theirView?.revealed).toBe(false);
     expect(spellingA.watcher.transcript()).not.toContain(SENTINEL(7));
+    expect(spellingB.watcher.transcript()).not.toContain(SENTINEL(7));
+    expect(spectator.transcript()).not.toContain(SENTINEL(7));
 
     // Case, a double space, ё and a trailing "!" are not different answers.
     const spelled = groups.find((g) => g.key === 'петр первый');

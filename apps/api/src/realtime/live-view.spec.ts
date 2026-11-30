@@ -74,22 +74,39 @@ describe('buildLiveView — the answer', () => {
     expect(JSON.stringify(view)).not.toContain('Наполеон');
   });
 
-  it('is given to everyone once answering is over', () => {
-    // Nobody can answer any more, so nothing is left to gain — the canonical
-    // rule in common/answer-disclosure, not a second opinion about it.
+  it('is still withheld when the clock has run out but the reveal has not come', () => {
+    // The gap the end-to-end match caught at 128ms. A pushed view is not a
+    // request: an answer that appears on screen before the reveal makes the
+    // reveal meaningless, and with a 30-second question and a host still
+    // ruling the gap is seconds, not milliseconds.
     const afterClock = raw({ now: ANSWERING_ENDS + 1 });
-    expect(buildLiveView(afterClock, player).question!.localizations[0].correctAnswer).toBe('Наполеон');
-    expect(buildLiveView(afterClock, spectator).question!.localizations[0].correctAnswer).toBe('Наполеон');
+    expect(JSON.stringify(buildLiveView(afterClock, player))).not.toContain('Наполеон');
+    expect(JSON.stringify(buildLiveView(afterClock, spectator))).not.toContain('Наполеон');
   });
 
-  it('is given to a player whose own answer has already been ruled on', () => {
-    // They typed it and it was accepted: they already know it. What this
-    // must never do is hand it to somebody still thinking.
-    const judged = raw({
-      answers: [{ id: 'a1', userId: 'u1', nickname: 'first', answerText: 'Наполеон', judged: true, decision: 'ACCEPTED' }],
+  it('is given to everyone once the reveal has happened', () => {
+    const revealed = raw({ now: ANSWERING_ENDS + 1, revealedQuestionId: 'q1' });
+    expect(buildLiveView(revealed, player).question!.localizations[0].correctAnswer).toBe('Наполеон');
+    expect(buildLiveView(revealed, spectator).question!.localizations[0].correctAnswer).toBe('Наполеон');
+    expect(buildLiveView(revealed, player).question!.answerImages).toHaveLength(1);
+  });
+
+  it('is withheld from a player whose own answer was accepted on the spot', () => {
+    // Automatic acceptance judges a player the moment they submit. Their own
+    // answer being settled is a reason to show them the answer when they ask
+    // for it — they typed it — but not a reason to put it on their screen
+    // while the question is still being read aloud.
+    const judgedEarly = raw({
+      answers: [{ id: 'a1', userId: 'u1', nickname: 'first', answerText: 'Наполеон', judged: true, decision: 'ACCEPTED', reasonCode: 'EXACT_MATCH' }],
     });
-    expect(buildLiveView(judged, answeringPlayer).question!.localizations[0].correctAnswer).toBe('Наполеон');
-    expect(JSON.stringify(buildLiveView(judged, player))).not.toContain('Наполеон');
+    // Checked on the question rather than on the whole view: their own
+    // answer text comes back to them, as it should — they typed it — and a
+    // blunter assertion cannot tell that from the answer escaping.
+    const theirs = buildLiveView(judgedEarly, answeringPlayer);
+    expect(theirs.question!.localizations[0]).not.toHaveProperty('correctAnswer');
+    expect(theirs.question!.answerImages).toEqual([]);
+    expect(theirs.me!.answerText).toBe('Наполеон');
+    expect(JSON.stringify(buildLiveView(judgedEarly, player))).not.toContain('Наполеон');
   });
 
   it('is given once the match is over, which is the archive', () => {

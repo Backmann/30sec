@@ -1,6 +1,6 @@
 import { answerKey } from '../common/answer-matching';
 import { AnswerGroup, groupAnswers, judgingLoad } from '../common/answer-grouping';
-import { maySeeAnswers, mayRevealCorrectAnswer } from '../common/answer-disclosure';
+import { maySeeAnswers, mayShowAnswerInLiveView } from '../common/answer-disclosure';
 import { derivePhase } from '../common/game-rules';
 
 /**
@@ -188,14 +188,16 @@ export function buildLiveView(raw: LiveViewRaw, audience: LiveViewAudience): Liv
     raw.question && raw.revealedQuestionId && raw.revealedQuestionId === raw.question.questionId,
   );
 
-  // The one canonical rule, from common/answer-disclosure. Not re-derived
-  // here: that module exists because this question used to be answered
-  // separately by six endpoints, four of them wrongly.
-  const maySeeAnswer = mayRevealCorrectAnswer({
+  // From common/answer-disclosure, not re-derived here: that module exists
+  // because this question used to be answered separately by six endpoints,
+  // four of them wrongly. The pushed-view rule is the stricter of the two it
+  // offers — the reveal, rather than the clock running out — and the reason
+  // is written there. The end-to-end match found the difference as a leak of
+  // 128ms, and with a real 30-second question it is seconds.
+  const maySeeAnswer = mayShowAnswerInLiveView({
     role: audience.role,
-    phase,
     tournamentStatus: raw.tournament.status,
-    viewerAnswerJudged: myAnswer?.judged === true,
+    revealed,
   });
 
   const answeredUserIds = new Set(raw.answers.map((a) => a.userId));
