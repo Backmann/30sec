@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
 import { AchievementsService } from '../achievements/achievements.service';
@@ -179,13 +179,42 @@ export class AdminService {
   }
 
   // ─── Change user role ─────────────────────────
-  async changeUserRole(userId: string, role: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+  /**
+   * Changes somebody's role.
+   *
+   * Two rules that were not here, and that cost nothing to keep:
+   *
+   * An administrator cannot change their own role. Not because self-promotion
+   * is the threat — it is also the only way to lock yourself out by accident,
+   * with one wrong row in a user list.
+   *
+   * Only a SUPERADMIN may grant or take away SUPERADMIN. Otherwise the role
+   * is decoration: any ADMIN could promote themselves to it, or demote the
+   * owner's account to USER and leave the project with no owner. There is one
+   * administrator today, so nothing was exploited — but "there is only one of
+   * us" is a reason the rule is cheap, not a reason to leave it out.
+   */
+  async changeUserRole(
+    actor: { id: string; role: string },
+    userId: string,
+    role: 'USER' | 'JUDGE' | 'ADMIN' | 'SUPERADMIN',
+  ) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true },
+    });
     if (!user) throw new NotFoundException('Пользователь не найден');
+
+    if (user.id === actor.id) {
+      throw new ForbiddenException('Свою роль менять нельзя — попросите другого администратора');
+    }
+    if ((role === 'SUPERADMIN' || user.role === 'SUPERADMIN') && actor.role !== 'SUPERADMIN') {
+      throw new ForbiddenException('Роль SUPERADMIN может выдавать и снимать только SUPERADMIN');
+    }
 
     return this.prisma.user.update({
       where: { id: userId },
-      data: { role: role as any },
+      data: { role },
       select: { id: true, email: true, role: true },
     });
   }
