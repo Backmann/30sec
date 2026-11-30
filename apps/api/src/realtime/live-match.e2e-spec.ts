@@ -236,7 +236,8 @@ describe('a match, played end to end', () => {
     const seenByPlayer = await players[0].http.get(`/tournaments/${tournamentId}/game-state`);
 
     expect(seenByHost.body.phase).toBe(seenByPlayer.body.phase);
-    expect(seenByHost.body.currentQuestion.questionId).toBe(seenByPlayer.body.question?.id);
+    expect(seenByHost.body.currentQuestion.questionId).toBe(questionIds[1]);
+    expect(seenByPlayer.body.currentQuestion.questionId).toBe(questionIds[1]);
 
     // Let this one run out on its own, with nobody answering: the deadline
     // must close the question and release the reveal by itself.
@@ -316,5 +317,26 @@ describe('a match, played end to end', () => {
     expect(JSON.stringify(restored.payload)).not.toContain(SENTINEL(5));
 
     latecomer.disconnect();
+  });
+
+  it('refuses to launch a question over one that is still open', async () => {
+    // How this was found: an earlier version of the test above failed before
+    // its waits, so the next case launched while that question was still
+    // running. The reveal never came and nothing said why — the pending
+    // buffer had been wiped and the timers re-armed under it. One impatient
+    // click does the same thing in a live match.
+    const again = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(again.status).toBe(400);
+    expect(JSON.stringify(again.body)).toContain('ещё идёт');
+
+    // The question underneath is untouched: it still closes itself and still
+    // reveals, as if nobody had clicked.
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 5)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 5)));
+
+    // And once it is over, the next one launches normally.
+    const next = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(next.status).toBeLessThan(300);
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 6)));
   });
 });

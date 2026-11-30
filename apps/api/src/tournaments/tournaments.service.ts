@@ -282,6 +282,28 @@ export class TournamentsService {
     if (!t) throw new NotFoundException('Не найден');
     if (t.status !== 'LIVE') throw new BadRequestException('Турнир не активен');
 
+    // A question that is still open must not be launched over.
+    //
+    // Found by the end-to-end match test, which did it by accident and then
+    // could not explain the missing reveal. questionStarted() re-arms the
+    // timers and wipes the pending-reveal buffer, so the question underneath
+    // is abandoned where it stands: nobody who had not answered yet is ruled
+    // against, no reveal reaches anyone, and the scoreboard quietly stops
+    // matching the questions that were asked. In a live match that is one
+    // impatient click on "launch", and nothing on screen says what happened.
+    //
+    // Judging is deliberately not a reason to refuse — the host may well be
+    // still ruling on the last question when they start the next one.
+    const current = this.realtime.getGameState(tournamentId);
+    if (current) {
+      const { phase } = derivePhase(Date.now(), current);
+      if (phase === 'reading' || phase === 'answering') {
+        throw new BadRequestException(
+          'Текущий вопрос ещё идёт. Дождитесь окончания времени на ответ.',
+        );
+      }
+    }
+
     const next = await this.prisma.tournamentQuestion.findFirst({
       where: { tournamentId, isUsed: false }, orderBy: { orderIndex: 'asc' },
       include: { question: { include: { localizations: true, questionImages: { orderBy: { orderIndex: 'asc' } }, answerImages: { orderBy: { orderIndex: 'asc' } } } } },
