@@ -26,6 +26,7 @@ export interface AnswerForGrouping {
   judged?: boolean;
   decision?: string | null;
   reasonCode?: string | null;
+  judgementId?: string | null;
 }
 
 export interface AnswerGroup {
@@ -38,6 +39,8 @@ export interface AnswerGroup {
   answerIds: string[];
   /** The answers in this group that nobody has ruled on yet: what a group decision applies to. */
   pendingAnswerIds: string[];
+  /** The rulings already made in this group, which is what taking them back needs. */
+  judgementIds: string[];
   authors: Array<{
     userId: string;
     nickname?: string | null;
@@ -88,6 +91,7 @@ export function groupAnswers(
         variants: [],
         answerIds: [],
         pendingAnswerIds: [],
+        judgementIds: [],
         authors: [],
         count: 0,
         matchesReference: key !== '' && matchesReference(answer.answerText, references),
@@ -102,6 +106,7 @@ export function groupAnswers(
 
     group.answerIds.push(answer.id);
     if (!answer.judged) group.pendingAnswerIds.push(answer.id);
+    if (answer.judgementId) group.judgementIds.push(answer.judgementId);
     group.authors.push({
       userId: answer.userId,
       nickname: answer.nickname,

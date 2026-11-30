@@ -493,6 +493,11 @@ export class TournamentsService {
         judged: !!a.judgement,
         decision: a.judgement?.decision || null,
         reasonCode: a.judgement?.reasonCode || null,
+        // Needed to take a decision back. Its absence is why the host's
+        // "change decision" button could not work: with no judgement id on
+        // the screen, it called the judging route again for an answer that
+        // already had a ruling, which is refused with "Ответ уже оценён".
+        judgementId: a.judgement?.id || null,
       }));
 
       answerGroups = groupAnswers(

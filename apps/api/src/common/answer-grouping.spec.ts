@@ -55,6 +55,18 @@ describe('groupAnswers', () => {
     expect(groups.find((g) => g.key === 'бонапарт')!.matchesReference).toBe(false);
   });
 
+  it('carries the rulings already made, so they can be taken back', () => {
+    // Without these the host's screen cannot undo anything: it has to call
+    // the judging route again for an answer that already has a ruling, which
+    // is refused. That is why "change decision" never worked.
+    const groups = groupAnswers([
+      answer({ id: 'a', judged: true, decision: 'ACCEPTED', judgementId: 'j-a' }),
+      answer({ id: 'b', judged: true, decision: 'ACCEPTED', judgementId: 'j-b' }),
+      answer({ id: 'c' }),
+    ]);
+    expect(groups[0].judgementIds).toEqual(['j-a', 'j-b']);
+  });
+
   it('offers only the unjudged answers for a group decision', () => {
     // The host ruled on one of them by hand before grouping existed, or
     // undid one. A group decision must not try to judge the same answer
