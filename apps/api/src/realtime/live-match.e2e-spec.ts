@@ -503,4 +503,80 @@ describe('a match, played end to end', () => {
     expect(matched.judged).toBe('none');
     expect(matched.pendingAnswerIds).toHaveLength(1);
   });
+
+  it('learns an answer from the host and applies it to the next player', async () => {
+    // The whole loop of "засчитать и запомнить", in one question, exactly the
+    // way it happens in a match: three players give an answer the reference
+    // does not know, the host accepts the group and tells the question to
+    // remember it, and the fourth player — who types the same thing a moment
+    // later — is accepted without anybody.
+    const questionId = questionIds[7];
+    const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(launched.status).toBeLessThan(300);
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 8)));
+
+    const early = players.slice(0, 3);
+    const spellings = ['Бонапарт', 'бонапарт', 'Бонапарт!'];
+    for (const [i, p] of early.entries()) {
+      expect(
+        (await p.http.post('/answers/submit', { tournamentId, questionId, answerText: spellings[i] })).status,
+      ).toBeLessThan(300);
+    }
+
+    const before = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    const group = before.body.answerGroups.find((g: any) => g.key === 'бонапарт');
+    expect(group).toBeDefined();
+    expect(group.count).toBe(3);
+    // Not the reference answer, which is the only reason this is the host's
+    // decision at all.
+    expect(group.matchesReference).toBe(false);
+
+    const ruled = await host.http.post('/judgements/group', {
+      answerIds: group.pendingAnswerIds,
+      decision: 'ACCEPTED',
+      remember: true,
+      language: 'ru',
+    });
+    expect(ruled.status).toBeLessThan(300);
+    expect(ruled.body.decided).toHaveLength(3);
+    expect(ruled.body.remembered).toMatchObject({ created: true });
+
+    const stored = await api.prisma.answerVariant.findMany({ where: { questionId } });
+    expect(stored).toHaveLength(1);
+    expect(stored[0].text).toBe('Бонапарт');
+    expect(stored[0].normalized).toBe('бонапарт');
+
+    // The fourth player, typing it differently again — and nobody has to
+    // decide a second time.
+    expect(
+      (await players[3].http.post('/answers/submit', { tournamentId, questionId, answerText: ' БОНАПАРТ ' })).status,
+    ).toBeLessThan(300);
+
+    const after = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    const settled = after.body.answerGroups.find((g: any) => g.key === 'бонапарт');
+    expect(settled.count).toBe(4);
+    expect(settled.judged).toBe('all');
+    expect(settled.decision).toBe('ACCEPTED');
+    // And the screen now calls it a match, because the question knows it.
+    expect(settled.matchesReference).toBe(true);
+
+    const latest = after.body.currentAnswers.find((a: any) => a.userId === players[3].id);
+    expect(latest.reasonCode).toBe('EXACT_MATCH');
+
+    // Everyone judged, so the question reveals itself.
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 8)));
+  });
+
+  it('keeps the remembered answers away from the players', async () => {
+    // The list of variants is the correct answer, spelled several ways. A
+    // player able to read it could read every answer of every question they
+    // have ever been asked.
+    const asPlayer = await players[0].http.get(`/answer-variants/question/${questionIds[7]}`);
+    expect(asPlayer.status).toBe(403);
+    expect(JSON.stringify(asPlayer.body)).not.toContain('Бонапарт');
+
+    const asHost = await host.http.get(`/answer-variants/question/${questionIds[7]}`);
+    expect(asHost.status).toBe(200);
+    expect(asHost.body).toHaveLength(1);
+  });
 });

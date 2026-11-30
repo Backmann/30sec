@@ -1,4 +1,13 @@
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsEnum, IsOptional, IsString } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator';
 import { JudgementDecision } from '@prisma/client';
 
 /**
@@ -21,4 +30,20 @@ export class JudgeGroupDto {
   @IsOptional()
   @IsString()
   reasonCode?: string;
+
+  /**
+   * Keep this answer as also correct for the question: "засчитать и
+   * запомнить". Only meaningful together with ACCEPTED, which the service
+   * refuses to let slide — remembering an answer the host just rejected would
+   * teach the question the opposite of what was decided.
+   */
+  @IsOptional()
+  @IsBoolean()
+  remember?: boolean;
+
+  /** Which localization the host was looking at. Recorded, never used to filter. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(5)
+  language?: string;
 }

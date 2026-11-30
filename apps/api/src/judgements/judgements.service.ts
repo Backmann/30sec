@@ -11,6 +11,7 @@ import { QueueService } from '../queues/queue.service';
 import { JudgeAnswerDto } from './dto/judge-answer.dto';
 import { JudgeGroupDto } from './dto/judge-group.dto';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
+import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
 import {
   EXACT_MATCH_REASON,
   autoAcceptEnabled,
@@ -40,6 +41,7 @@ export class JudgementsService {
     private readonly queue: QueueService,
     private readonly achievements: AchievementsService,
     private readonly playerStats: PlayerStatsService,
+    private readonly variants: AnswerVariantsService,
   ) {}
 
   // ─── Admin: Judge an answer ───────────────────
@@ -236,6 +238,24 @@ export class JudgementsService {
 
     const decided: Array<{ answerId: string; userId: string; scoreUser: number; scoreSystem: number }> = [];
     const failed: Array<{ answerId: string; error: string }> = [];
+    let remembered: { created: boolean; reason?: string; variant?: unknown } | null = null;
+
+    // "Засчитать и запомнить": the question keeps this answer as also correct,
+    // and from the next time it is asked the exact-match acceptance covers it
+    // without anybody. Done before the rulings, deliberately — if remembering
+    // is what the host asked for and it fails, they should hear about it
+    // instead of discovering later that the same answer is back in their lap.
+    if (dto.remember) {
+      if (dto.decision !== 'ACCEPTED') {
+        throw new BadRequestException('Запомнить можно только засчитанный ответ');
+      }
+      remembered = await this.variants.remember(
+        pending[0].questionId,
+        pending[0].answerText,
+        judgeId,
+        dto.language,
+      );
+    }
 
     // Sequential on purpose: the synchronized reveal fires when every active
     // player has been ruled on, and it counts participants from the database.
@@ -257,7 +277,7 @@ export class JudgementsService {
       }
     }
 
-    return { decided, skipped, failed };
+    return { decided, skipped, failed, remembered };
   }
 
   /**
@@ -289,11 +309,11 @@ export class JudgementsService {
     });
     if (!answer || answer.judgement || !answer.answerText.trim()) return { accepted: false };
 
-    const localizations = await this.prisma.questionLocalization.findMany({
-      where: { questionId: answer.questionId },
-      select: { correctAnswerLocalized: true },
-    });
-    const references = localizations.map((l) => l.correctAnswerLocalized);
+    // The reference answers in every language, plus the variants the host has
+    // taught this question. A variant is not a new kind of judgement — it
+    // widens what counts as an exact match, which is why an answer accepted
+    // because of one is recorded as the exact match it is.
+    const references = await this.variants.referencesFor(answer.questionId);
     if (!matchesReference(answer.answerText, references)) return { accepted: false };
 
     const tournament = await this.prisma.tournament.findUnique({

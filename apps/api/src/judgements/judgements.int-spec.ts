@@ -3,6 +3,7 @@ import { makeAdmin, makeQuestion, makeTournament, makeUser } from '../../test/fa
 import { JudgementsService } from './judgements.service';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
 import { AchievementsService } from '../achievements/achievements.service';
+import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
 
 /**
  * Judging is where a match is actually decided: the ruling, the score, the
@@ -31,6 +32,9 @@ describe('JudgementsService (integration)', () => {
       queue as any,
       achievements,
       playerStats,
+      // Real rather than stubbed: it only reads and writes rows, and it is
+      // what decides which answers count as exact matches.
+      new AnswerVariantsService(prisma as any),
     );
   }
 
