@@ -1,4 +1,6 @@
 import { LiveApi, Watcher, asUser, startLiveApi, truncateAll } from '../../test/live-harness';
+import { makeAdmin, makeUser } from '../../test/factories';
+import { questionTimings } from '../common/game-rules';
 
 /**
  * A whole match, played against the real API by real clients.
@@ -21,7 +23,13 @@ import { LiveApi, Watcher, asUser, startLiveApi, truncateAll } from '../../test/
 jest.setTimeout(120_000);
 
 const SENTINEL = (i: number) => `ВЕРНЫЙ-ОТВЕТ-${i}-7f3c91`;
-const QUESTIONS = 6;
+
+/**
+ * The pool is the real one — a tournament refuses to start without 23
+ * questions — but only the first few are played: each one costs its reading
+ * and answering window, and the protocol repeats identically after that.
+ */
+const POOL = 23;
 
 interface Player {
   id: string;
@@ -47,15 +55,11 @@ describe('a match, played end to end', () => {
 
     const { prisma, url } = api;
 
-    const adminUser = await prisma.user.create({
-      data: {
-        email: 'host@example.invalid',
-        passwordHash: 'x',
-        role: 'ADMIN',
-        isEmailVerified: true,
-        profile: { create: { nickname: 'host' } },
-      },
-    });
+    // Seeded through the same factories the integration tests use: a profile
+    // needs more than a nickname, and a player needs a stats row, and both
+    // are the kind of thing that is wrong in exactly one place if every test
+    // builds its own people.
+    const adminUser = await makeAdmin(prisma, { nickname: 'host', isEmailVerified: true });
     const hostToken = await api.tokenFor(adminUser.id, adminUser.email, 'ADMIN');
 
     const tournament = await prisma.tournament.create({
@@ -70,7 +74,7 @@ describe('a match, played end to end', () => {
     tournamentId = tournament.id;
 
     questionIds = [];
-    for (let i = 0; i < QUESTIONS; i++) {
+    for (let i = 0; i < POOL; i++) {
       const question = await prisma.question.create({
         data: {
           category: 'LOGIC',
@@ -93,17 +97,12 @@ describe('a match, played end to end', () => {
 
     players = [];
     for (const nickname of ['first', 'second', 'third', 'fourth']) {
-      const user = await prisma.user.create({
-        data: {
-          email: `${nickname}@example.invalid`,
-          passwordHash: 'x',
-          role: 'USER',
-          isEmailVerified: true,
-          profile: { create: { nickname } },
-        },
-      });
+      const user = await makeUser(prisma, { nickname, isEmailVerified: true });
+      // APPROVED, not PLAYING: starting a tournament refuses to run without
+      // an approved participant, and promotes them itself. Seeding the state
+      // the start produces would skip the thing being tested.
       await prisma.tournamentParticipant.create({
-        data: { userId: user.id, tournamentId, matchStatus: 'PLAYING' },
+        data: { userId: user.id, tournamentId, matchStatus: 'APPROVED' },
       });
       const token = await api.tokenFor(user.id, user.email, 'USER');
       players.push({
@@ -115,15 +114,7 @@ describe('a match, played end to end', () => {
       });
     }
 
-    const onlookerUser = await prisma.user.create({
-      data: {
-        email: 'onlooker@example.invalid',
-        passwordHash: 'x',
-        role: 'USER',
-        isEmailVerified: true,
-        profile: { create: { nickname: 'onlooker' } },
-      },
-    });
+    const onlookerUser = await makeUser(prisma, { nickname: 'onlooker', isEmailVerified: true });
     const onlookerToken = await api.tokenFor(onlookerUser.id, onlookerUser.email, 'USER');
 
     host = {
@@ -161,23 +152,32 @@ describe('a match, played end to end', () => {
     await Promise.all(players.map((p) => p.watcher.waitFor('question_started')));
 
     const answering = opts.someoneStaysSilent ? players.slice(0, -1) : players;
+    const { readingMs } = questionTimings();
+
     for (const [i, p] of answering.entries()) {
       // The first player answers while the question is still being read —
-      // allowed on purpose, and worth a point of its own.
-      if (i > 0) await new Promise((r) => setTimeout(r, 60));
+      // allowed on purpose, and worth a point of its own. Everybody else
+      // waits for the clock to start, which is what makes the two cases
+      // distinguishable at all.
+      if (i === 1) await new Promise((r) => setTimeout(r, readingMs + 50));
+      // Nobody types the sentinel. If a player's own answer were the correct
+      // one, the API would echo it back to them before the reveal — their own
+      // text, quite properly — and the leak check below could not tell that
+      // apart from the answer escaping.
       const sent = await p.http.post('/answers/submit', {
         tournamentId,
         questionId: questionIds[index],
-        answerText: i === 0 ? SENTINEL(index + 1) : `догадка ${p.nickname}`,
+        answerText: `догадка ${p.nickname}`,
       });
       expect(sent.status).toBeLessThan(300);
     }
 
-    // The host judges from the screen they actually use.
+    // The host judges from the screen they actually use. The first player is
+    // ruled correct every time, so the scores are predictable.
     const state = await host.http.get(`/tournaments/${tournamentId}/live-state`);
     expect(state.status).toBe(200);
     for (const answer of state.body.currentAnswers) {
-      const decision = answer.answerText === SENTINEL(index + 1) ? 'ACCEPTED' : 'REJECTED';
+      const decision = answer.userId === players[0].id ? 'ACCEPTED' : 'REJECTED';
       const ruled = await host.http.post('/judgements', { answerId: answer.id, decision });
       expect(ruled.status).toBeLessThan(300);
     }
