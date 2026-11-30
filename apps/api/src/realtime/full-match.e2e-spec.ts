@@ -204,7 +204,16 @@ describe('a whole match, with the process dying in the middle', () => {
       }
 
       const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
-      expect(launched.status).toBeLessThan(300);
+      if (launched.status >= 300) {
+        // Says which question, what the server said and what state the match
+        // was in — a bare status code here costs a whole CI round to explain.
+        const tournament = await api.prisma.tournament.findUnique({ where: { id: tournamentId } });
+        const used = await api.prisma.tournamentQuestion.count({ where: { tournamentId, isUsed: true } });
+        throw new Error(
+          `Запуск вопроса ${q + 1} отклонён: ${launched.status} ${JSON.stringify(launched.body)}; ` +
+            `турнир ${tournament?.status}, использовано вопросов ${used}, играют ${active.size}`,
+        );
+      }
 
       for (const p of players) {
         if (!active.has(p.id)) continue;
