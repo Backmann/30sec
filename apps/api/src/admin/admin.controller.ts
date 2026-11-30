@@ -5,9 +5,11 @@ import {
   Param,
   Body,
   Query,
+  Request,
   UseGuards,
 } from '@nestjs/common';
 import { AdminService } from './admin.service';
+import { ChangeRoleDto } from './dto/change-role.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -55,8 +57,12 @@ export class AdminController {
   }
 
   @Post('users/:id/role')
-  changeUserRole(@Param('id') id: string, @Body() body: { role: string }) {
-    return this.adminService.changeUserRole(id, body.role);
+  changeUserRole(@Request() req, @Param('id') id: string, @Body() dto: ChangeRoleDto) {
+    return this.adminService.changeUserRole(
+      { id: req.user.sub, role: req.user.role },
+      id,
+      dto.role,
+    );
   }
 
   @Get('players')

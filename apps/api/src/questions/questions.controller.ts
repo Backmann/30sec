@@ -16,6 +16,8 @@ import { AddToTournamentDto } from './dto/add-to-tournament.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
+import { UpdateQuestionDto } from './dto/update-question.dto';
+import { AutoFillDto, BulkAddDto, ReorderDto } from './dto/tournament-questions.dto';
 
 @Controller('questions')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -76,12 +78,12 @@ export class QuestionsController {
 
   @Post('auto-fill-tournament')
   @Roles('ADMIN', 'SUPERADMIN')
-  autoFill(@Body() body: { tournamentId: string; count?: number }) {
+  autoFill(@Body() body: AutoFillDto) {
     return this.questionsService.autoFillTournament(body.tournamentId, body.count || 23);
   }
 
   @Post('bulk-add-to-tournament')
-  bulkAdd(@Body() body: { tournamentId: string; questionIds: string[] }) {
+  bulkAdd(@Body() body: BulkAddDto) {
     return this.questionsService.bulkAddToTournament(body.tournamentId, body.questionIds);
   }
 
@@ -101,11 +103,11 @@ export class QuestionsController {
   }
 
   @Post("reorder-in-tournament")
-  reorderInTournament(@Body() dto: { tournamentId: string; orderedTqIds: string[] }) {
+  reorderInTournament(@Body() dto: ReorderDto) {
     return this.questionsService.reorderInTournament(dto.tournamentId, dto.orderedTqIds);
   }
   @Put(':id')
-  update(@Param('id') id: string, @Body() dto: any) {
+  update(@Param('id') id: string, @Body() dto: UpdateQuestionDto) {
     return this.questionsService.update(id, dto);
   }
 

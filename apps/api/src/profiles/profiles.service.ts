@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { AchievementsService } from '../achievements/achievements.service';
 import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
+import { isAllowedAvatarUrl } from '../uploads/avatar-url';
 
 @Injectable()
 export class ProfilesService {
@@ -69,6 +70,17 @@ export class ProfilesService {
       where: { userId },
     });
     if (!profile) throw new NotFoundException('Профиль не найден');
+
+    // An avatar may only point at our own bucket. See uploads/avatar-url.ts
+    // for why a free-form URL here is not a picture setting but a promise to
+    // every visitor's browser.
+    if (
+      dto.avatarUrl !== undefined &&
+      dto.avatarUrl !== null &&
+      !isAllowedAvatarUrl(dto.avatarUrl, process.env.R2_PUBLIC_URL, profile.avatarUrl)
+    ) {
+      throw new BadRequestException('Аватар можно загрузить только через форму загрузки');
+    }
 
     const data: any = {
       firstName: dto.firstName ?? undefined,

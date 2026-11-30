@@ -15,6 +15,7 @@ import { ProfilesService } from './profiles.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
+import { DeleteAccountDto } from './dto/delete-account.dto';
 
 @Controller()
 export class ProfilesController {
@@ -89,7 +90,7 @@ export class ProfilesController {
   // GDPR: Delete my account (requires password)
   @UseGuards(JwtAuthGuard)
   @Post('me/gdpr/delete-account')
-  async deleteMyAccount(@Request() req, @Body() dto: { confirmPassword: string }) {
+  async deleteMyAccount(@Request() req, @Body() dto: DeleteAccountDto) {
     return this.profilesService.deleteAccount(req.user.sub, dto.confirmPassword);
   }
 

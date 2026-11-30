@@ -1,12 +1,15 @@
 import * as Sentry from '@sentry/node';
+import { sentryOptions } from './common/sentry-options';
 
-// Initialize Sentry BEFORE any other code
+// Initialize Sentry BEFORE any other code. The import above pulls in nothing
+// of ours, so this still runs before the application modules are loaded —
+// which is what lets the instrumentation patch them.
 if (process.env.SENTRY_DSN) {
-  Sentry.init({
-    dsn: process.env.SENTRY_DSN,
-    environment: process.env.NODE_ENV || 'production',
-    tracesSampleRate: 0.1,
-  });
+  // The options are built in common/sentry-options, where the two decisions
+  // worth reviewing live: the database username never leaves the machine, and
+  // the fifteen auto-instrumentations for libraries this API does not use are
+  // not loaded into production.
+  Sentry.init(sentryOptions(process.env) as Parameters<typeof Sentry.init>[0]);
   console.log('✓ Sentry initialized');
 }
 
