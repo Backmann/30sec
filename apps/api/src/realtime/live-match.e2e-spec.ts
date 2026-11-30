@@ -387,4 +387,120 @@ describe('a match, played end to end', () => {
     expect(next.status).toBeLessThan(300);
     await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 7)));
   });
+
+  /** The automatic acceptance from the seventh question, found by its reason. */
+  async function exactMatchJudgement() {
+    const all = await host.http.get(`/judgements/tournament/${tournamentId}`);
+    expect(all.status).toBe(200);
+    return all.body.find((j: any) => j.reasonCode === 'EXACT_MATCH');
+  }
+
+  it('accepts an exact match by itself and groups what is left for the host', async () => {
+    // The seventh question is open, launched by the case above. Four players,
+    // three distinct answers: one typed the reference answer exactly, two
+    // typed the same thing with different spelling, one was wrong.
+    const [exact, spellingA, spellingB, wrong] = players;
+    const questionId = questionIds[6];
+    const send = (p: Player, answerText: string) =>
+      p.http.post('/answers/submit', { tournamentId, questionId, answerText });
+
+    expect((await send(exact, `  ${SENTINEL(7).toLowerCase()} `)).status).toBeLessThan(300);
+    expect((await send(spellingA, 'Пётр Первый')).status).toBeLessThan(300);
+    expect((await send(spellingB, 'петр  первый!')).status).toBeLessThan(300);
+    expect((await send(wrong, 'Кутузов')).status).toBeLessThan(300);
+
+    const state = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    expect(state.status).toBe(200);
+    const groups: any[] = state.body.answerGroups;
+
+    // Four answers, three decisions — and one of the three has already been
+    // made without anybody.
+    expect(groups).toHaveLength(3);
+    expect(state.body.judging).toMatchObject({ answers: 4, groups: 3, saved: 1 });
+
+    const matched = groups.find((g) => g.matchesReference);
+    expect(matched).toBeDefined();
+    expect(matched.judged).toBe('all');
+    expect(matched.decision).toBe('ACCEPTED');
+    expect(matched.autoAccepted).toBe(true);
+    expect(matched.pendingAnswerIds).toEqual([]);
+
+    // The player who guessed right is told nothing. This is the whole reason
+    // automatic acceptance is safe: it happens in the host's room, and the
+    // answer still waits for the synchronised reveal.
+    expect(exact.watcher.transcript()).not.toContain(SENTINEL(7));
+    expect(spellingA.watcher.transcript()).not.toContain(SENTINEL(7));
+
+    // Case, a double space, ё and a trailing "!" are not different answers.
+    const spelled = groups.find((g) => g.key === 'петр первый');
+    expect(spelled).toBeDefined();
+    expect(spelled.count).toBe(2);
+    expect(spelled.variants).toEqual(['Пётр Первый', 'петр  первый!']);
+    expect(spelled.pendingAnswerIds).toHaveLength(2);
+    expect(spelled.matchesReference).toBe(false);
+
+    // One decision for both of them.
+    const ruled = await host.http.post('/judgements/group', {
+      answerIds: spelled.pendingAnswerIds,
+      decision: 'ACCEPTED',
+    });
+    expect(ruled.status).toBeLessThan(300);
+    expect(ruled.body.decided).toHaveLength(2);
+    expect(ruled.body.failed).toEqual([]);
+
+    // Ruling on a group that is already settled is refused rather than
+    // silently scoring the same answer twice.
+    const again = await host.http.post('/judgements/group', {
+      answerIds: spelled.pendingAnswerIds,
+      decision: 'ACCEPTED',
+    });
+    expect(again.status).toBe(400);
+
+    const wrongGroup = groups.find((g) => g.key === 'кутузов');
+    expect(
+      (
+        await host.http.post('/judgements/group', {
+          answerIds: wrongGroup.pendingAnswerIds,
+          decision: 'REJECTED',
+        })
+      ).status,
+    ).toBeLessThan(300);
+
+    // Everyone has been ruled on, so the question reveals itself.
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 7)));
+  });
+
+  it('records the automatic acceptance as automatic, under the host', async () => {
+    const auto = await exactMatchJudgement();
+    expect(auto).toBeDefined();
+    expect(auto.decision).toBe('ACCEPTED');
+    // Under the tournament's host, the same choice the automatic rejections
+    // make — a player named as their own judge reads in the audit trail as if
+    // they had ruled on themselves.
+    expect(auto.judgeId).not.toBe(players[0].id);
+    expect(auto.answer.userId).toBe(players[0].id);
+  });
+
+  it('lets the host undo an automatic acceptance', async () => {
+    // The safety net that makes automatic acceptance safe to switch on: a
+    // wrong one is visible, labelled, and taken back with one click.
+    const auto = await exactMatchJudgement();
+    const before = await api.prisma.tournamentParticipant.findFirst({
+      where: { tournamentId, userId: players[0].id },
+    });
+
+    const undone = await host.http.del(`/judgements/${auto.id}/undo`);
+    expect(undone.status).toBeLessThan(300);
+
+    const after = await api.prisma.tournamentParticipant.findFirst({
+      where: { tournamentId, userId: players[0].id },
+    });
+    expect(after!.currentScoreUser).toBe(before!.currentScoreUser - 1);
+
+    // And the answer is the host's work again.
+    const state = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    const matched = state.body.answerGroups.find((g: any) => g.matchesReference);
+    expect(matched.judged).toBe('none');
+    expect(matched.pendingAnswerIds).toHaveLength(1);
+  });
 });

@@ -9,6 +9,8 @@ import { PlayerStatsService } from '../player-stats/player-stats.service';
 
 import { QUESTIONS_PER_TOURNAMENT, derivePhase } from '../common/game-rules';
 import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
+import { EXACT_MATCH_REASON } from '../common/answer-matching';
+import { groupAnswers, judgingLoad } from '../common/answer-grouping';
 
 const RQ = QUESTIONS_PER_TOURNAMENT;
 
@@ -464,6 +466,13 @@ export class TournamentsService {
 
     // Get all answers for current question (for judging)
     let currentAnswers: any[] = [];
+    // The same answers, grouped: distinct answers with the players behind
+    // them, so one decision settles everybody who typed the same thing.
+    // `currentAnswers` stays exactly as it was — the host's screen is still
+    // built on it, and a screen and an API that change in the same deploy are
+    // two chances to be wrong instead of one.
+    let answerGroups: any[] = [];
+    let judging = { answers: 0, groups: 0, pendingGroups: 0, saved: 0 };
     if (currentTQ) {
       const answers = await this.prisma.answer.findMany({
         where: { tournamentId, questionId: currentTQ.questionId },
@@ -483,7 +492,15 @@ export class TournamentsService {
         submittedAt: a.submittedAt,
         judged: !!a.judgement,
         decision: a.judgement?.decision || null,
+        reasonCode: a.judgement?.reasonCode || null,
       }));
+
+      answerGroups = groupAnswers(
+        currentAnswers,
+        currentTQ.question.localizations.map((l) => l.correctAnswerLocalized),
+        { autoReasonCode: EXACT_MATCH_REASON },
+      );
+      judging = judgingLoad(answerGroups);
     }
 
     // Spectator stats
@@ -530,6 +547,8 @@ export class TournamentsService {
         matchStatus: p.matchStatus,
       })),
       currentAnswers,
+      answerGroups,
+      judging,
       spectatorCount,
     };
   }

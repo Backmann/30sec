@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { JudgementsService } from './judgements.service';
 import { JudgeAnswerDto } from './dto/judge-answer.dto';
+import { JudgeGroupDto } from './dto/judge-group.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
@@ -23,6 +24,12 @@ export class JudgementsController {
   @Post()
   judge(@Body() dto: JudgeAnswerDto, @Request() req) {
     return this.judgementsService.judge(dto, req.user.sub);
+  }
+
+  /** One decision for every player who gave the same answer. */
+  @Post('group')
+  judgeGroup(@Body() dto: JudgeGroupDto, @Request() req) {
+    return this.judgementsService.judgeGroup(dto, req.user.sub);
   }
 
   @Delete(':id/undo')

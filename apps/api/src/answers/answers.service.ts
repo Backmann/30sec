@@ -1,19 +1,24 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { JudgementsService } from '../judgements/judgements.service';
 import { answeredDuringReading } from '../common/game-rules';
 import { SubmitAnswerDto } from './dto/submit-answer.dto';
 
 @Injectable()
 export class AnswersService {
+  private readonly logger = new Logger(AnswersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
+    private readonly judgements: JudgementsService,
   ) {}
 
   // ─── Player: Submit answer ────────────────────
@@ -86,6 +91,22 @@ export class AnswersService {
       nickname: profile?.nickname || 'unknown',
       answerText: answer.answerText,
     });
+
+    // An answer that matches the reference exactly is accepted here, without
+    // waiting for the host. Nothing of it reaches this response or the
+    // player's screen: the ruling goes to the host's room only, and the
+    // answer is not revealed to anybody until everyone has been judged. A
+    // player who guessed right must not be able to tell from the reply that
+    // they did, while the others are still thinking.
+    //
+    // Last, and unable to fail the submission: a player's answer is recorded
+    // whatever happens here. The host still sees the answer and can rule on
+    // it by hand, which is exactly today's behaviour.
+    try {
+      await this.judgements.autoAcceptIfExact(answer.id);
+    } catch (err: any) {
+      this.logger.warn(`Автоприём не сработал для ответа ${answer.id}: ${err?.message}`);
+    }
 
     return { id: answer.id, answerText: answer.answerText, submittedAt: answer.submittedAt };
   }
