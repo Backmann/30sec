@@ -188,21 +188,32 @@ describe('a whole match, with the process dying in the middle', () => {
         // Nobody touches it. The question must end on its own, from the
         // deadlines Redis kept, and everybody who said nothing must be ruled
         // against — which is the whole reason the state is stored at all.
-        const deadline = Date.now() + 20_000;
+        //
+        // Waited for properly rather than for "some ruling exists": a restart
+        // that takes less time than the question has left leaves the question
+        // legitimately still running, and the new process re-arms what is
+        // left of it. The first version of this assumed the question would be
+        // over by then and raced the recovery — on a slow boot it passed, on
+        // a fast one the next launch was refused, correctly, for a question
+        // that really was still open.
+        const deadline = Date.now() + 25_000;
         let judged = 0;
+        let phase = '';
         while (Date.now() < deadline) {
+          const live = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+          phase = live.body?.phase ?? '';
           judged = await api.prisma.judgement.count({
             where: { answer: { tournamentId, questionId: questionIds[q] } },
           });
-          if (judged > 0) break;
+          if (judged > 0 && phase !== 'reading' && phase !== 'answering') break;
           await new Promise((r) => setTimeout(r, 100));
         }
-        const after = await host.http.get(`/tournaments/${tournamentId}/live-state`);
-        console.log(
-          `после перезапуска: фаза ${after.body?.phase}, секунд ${after.body?.timerSeconds}, ` +
-            `вопрос ${after.body?.currentQuestion?.questionId}, решений ${judged}`,
-        );
+        console.log(`после перезапуска: фаза ${phase}, решений ${judged}`);
+        // The question ended without anybody touching it, and the people who
+        // said nothing were ruled against — by a process that was not running
+        // when the question began.
         expect(judged).toBeGreaterThan(0);
+        expect(['judging', 'locked', 'idle']).toContain(phase);
 
         // And the match goes on: the next question launches normally.
         continue;
