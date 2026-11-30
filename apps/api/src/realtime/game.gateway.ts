@@ -178,8 +178,70 @@ export class GameGateway implements OnGatewayConnection, OnGatewayDisconnect {
   emitMatchFinished(tid: string, data: any) { this.server.to(`tournament:${tid}`).emit('match_finished', data); }
   emitReactionUpdated(tid: string, qid: string, reactions: any[]) { this.server.to(`tournament:${tid}`).emit('reactions_updated', { questionId: qid, reactions }); }
 
+  /**
+   * Everybody watching this match, grouped by who they are.
+   *
+   * One entry per distinct viewer, carrying all of that viewer's sockets —
+   * the same person with the match open in two tabs is one audience, not two.
+   * The admin room is folded in because the host's screen is in both, and
+   * building their view twice would send it to them twice.
+   *
+   * This is what makes a server-side view model possible at all: what a
+   * spectator may see and what a player may see are different, so the room
+   * cannot be sent one message. It can be sent one message per viewer, built
+   * from one load.
+   */
+  liveAudiences(tournamentId: string): Array<{ key: string; role: string; userId: string; socketIds: string[] }> {
+    const rooms = this.rooms();
+    const watching = new Set<string>([
+      ...(rooms?.get(`tournament:${tournamentId}`) ?? []),
+      ...(rooms?.get(`admin:${tournamentId}`) ?? []),
+    ]);
+
+    const byViewer = new Map<string, { key: string; role: string; userId: string; socketIds: string[] }>();
+    for (const socketId of watching) {
+      const user = this.connectedUsers.get(socketId) ?? { userId: 'anonymous', role: 'guest', nickname: '' };
+      const key = `${user.role}|${user.userId}`;
+      const entry = byViewer.get(key) ?? { key, role: user.role, userId: user.userId, socketIds: [] };
+      entry.socketIds.push(socketId);
+      byViewer.set(key, entry);
+    }
+    return [...byViewer.values()];
+  }
+
+  /** The whole picture of the match, to one viewer's sockets. */
+  emitLiveView(socketIds: string[], view: unknown) {
+    for (const socketId of socketIds) {
+      this.server.to(socketId).emit('live_view', view);
+    }
+  }
+
+  /**
+   * Who is in which room, from socket.io's own bookkeeping.
+   *
+   * This needs its own method because the thing `@WebSocketServer()` hands a
+   * gateway with a `namespace` option is a Namespace, not a Server — and the
+   * two carry the adapter in different places. On a Namespace it is
+   * `.adapter`; on a Server it is `.sockets.adapter`, because `.sockets` is
+   * that server's default namespace. A Namespace also HAS a `.sockets`, and
+   * it is a Map of sockets with no adapter on it at all, so reading
+   * `server.sockets.adapter.rooms` returns undefined rather than failing.
+   *
+   * Which is how `getOnlineCount(tournamentId)` came to answer 0 for every
+   * tournament since it was written: silently, with no error anywhere, and
+   * the number simply read zero on the host's screen. It is also what made
+   * the first end-to-end run of the view model push nothing to anybody, and
+   * what a unit test did not catch, because the test faked the Server shape
+   * while the application has the Namespace one. Both shapes are now handled
+   * here and both are covered by live-audiences.spec.
+   */
+  private rooms(): Map<string, Set<string>> | undefined {
+    const server = this.server as any;
+    return server?.adapter?.rooms ?? server?.sockets?.adapter?.rooms;
+  }
+
   getOnlineCount(tid?: string): number {
-    if (tid) { const r = this.server?.sockets?.adapter?.rooms?.get(`tournament:${tid}`); return r?.size || 0; }
+    if (tid) return this.rooms()?.get(`tournament:${tid}`)?.size || 0;
     return this.connectedUsers.size;
   }
 }

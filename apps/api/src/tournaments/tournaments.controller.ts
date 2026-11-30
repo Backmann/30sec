@@ -10,10 +10,15 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RevealsAnswers } from '../common/decorators/reveals-answers.decorator';
+import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
+import { LiveViewService } from '../realtime/live-view.service';
 
 @Controller('tournaments')
 export class TournamentsController {
-  constructor(private readonly tournamentsService: TournamentsService) {}
+  constructor(
+    private readonly tournamentsService: TournamentsService,
+    private readonly liveView: LiveViewService,
+  ) {}
 
   @UseGuards(JwtAuthGuard)
   @Get()
@@ -111,6 +116,35 @@ export class TournamentsController {
   @UseGuards(JwtAuthGuard)
   @Get(':id/game-state')
   getGameState(@Param('id') id: string, @Request() req) { return this.tournamentsService.getGameState(id, req.user.sub); }
+
+  /**
+   * The whole live match, as one description, for whoever is asking.
+   *
+   * One route for every screen — host, player, spectator, stream overlay —
+   * because the live game was built twice and neither half was complete: the
+   * host's screen never listened to the socket, the player's screen never
+   * polled, and a fault in either path showed up on some screens and not
+   * others. The view is shaped by audience on the server, which is also what
+   * lets the sixteen socket events collapse into one.
+   *
+   * The deadlines in it are absolute, so a client counts the seconds itself
+   * and needs no message to do it — and signing in is optional, because
+   * watching is.
+   *
+   * It carries the correct answer when the canonical rule in
+   * common/answer-disclosure says the asker may have it, which is why it
+   * declares the exemption and decides for itself.
+   */
+  @SkipThrottle()
+  @RevealsAnswers()
+  @UseGuards(OptionalJwtAuthGuard)
+  @Get(':id/view')
+  getLiveView(@Param('id') id: string, @Request() req) {
+    return this.liveView.viewFor(id, {
+      role: req.user?.role ?? null,
+      userId: req.user?.sub ?? null,
+    });
+  }
 
   // Fill test questions
   @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN')

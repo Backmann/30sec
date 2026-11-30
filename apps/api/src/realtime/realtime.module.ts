@@ -5,10 +5,12 @@ import { GameGateway } from './game.gateway';
 import { RealtimeService } from './realtime.service';
 import { GameStateStore } from './game-state.store';
 import { PrismaModule } from '../prisma/prisma.module';
+import { AnswerVariantsModule } from '../answer-variants/answer-variants.module';
+import { LiveViewService } from './live-view.service';
 
 @Module({
-  imports: [PrismaModule, JwtModule.register({}), ConfigModule],
-  providers: [GameGateway, RealtimeService, GameStateStore],
-  exports: [RealtimeService, GameGateway],
+  imports: [PrismaModule, JwtModule.register({}), ConfigModule, AnswerVariantsModule],
+  providers: [GameGateway, RealtimeService, GameStateStore, LiveViewService],
+  exports: [RealtimeService, GameGateway, LiveViewService],
 })
 export class RealtimeModule {}
