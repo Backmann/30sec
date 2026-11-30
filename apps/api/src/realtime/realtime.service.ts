@@ -3,6 +3,7 @@ import { GameGateway } from './game.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameStateStore } from './game-state.store';
 import { deriveMatchStatus, questionTimings } from '../common/game-rules';
+import { LiveViewService } from './live-view.service';
 
 @Injectable()
 export class RealtimeService implements OnModuleInit {
@@ -20,6 +21,7 @@ export class RealtimeService implements OnModuleInit {
     private readonly gateway: GameGateway,
     private readonly prisma: PrismaService,
     private readonly stateStore: GameStateStore,
+    private readonly liveView: LiveViewService,
   ) {}
 
   /**
@@ -81,6 +83,7 @@ export class RealtimeService implements OnModuleInit {
       this.gateway.setGamePhase(tournamentId, 'answering');
       const secondsLeft = Math.max(0, Math.ceil((answeringEndsAt - Date.now()) / 1000));
       this.gateway.emitPhaseChanged(tournamentId, 'answering', secondsLeft);
+      this.liveView.pushSoon(tournamentId);
 
       const iv = setInterval(() => {
         const left = Math.max(0, Math.ceil((answeringEndsAt - Date.now()) / 1000));
@@ -145,6 +148,7 @@ export class RealtimeService implements OnModuleInit {
 
   tournamentStarted(tournamentId: string, data: any) {
     this.gateway.emitTournamentStarted(tournamentId, data);
+    this.liveView.pushSoon(tournamentId);
   }
 
   tournamentFinished(tournamentId: string) {
@@ -160,7 +164,9 @@ export class RealtimeService implements OnModuleInit {
     this.pendingReveals.delete(tournamentId);
     // Clear the cached game state so reconnects don't see stale question data.
     this.gateway.clearGameState(tournamentId);
+    this.liveView.forget(tournamentId);
     this.gateway.emitTournamentFinished(tournamentId);
+    this.liveView.pushSoon(tournamentId);
   }
 
   // Question flow: show question -> 20 s reading -> 30s answer -> lock -> auto-reject empty
@@ -204,6 +210,8 @@ export class RealtimeService implements OnModuleInit {
       readingEndsAt,
       answeringEndsAt,
     );
+
+    this.liveView.pushSoon(tournamentId);
   }
 
   // Auto-create empty answers and auto-reject for missing players (OPTIMIZED)
@@ -312,6 +320,7 @@ export class RealtimeService implements OnModuleInit {
     // Room (players + spectators) sees only "this user answered" — used for avatar coloring
     // and for the answering player's own "Ответ принят, ждём раскрытия" panel.
     this.gateway.emitAnswerStatus(tournamentId, data.userId);
+    this.liveView.pushSoon(tournamentId);
   }
 
   allAnswersSubmitted(tournamentId: string) {
@@ -333,6 +342,7 @@ export class RealtimeService implements OnModuleInit {
   }) {
     // Admin sees it now (no fairness concern — admin already knows the answer).
     this.gateway.emitJudgementReady(tournamentId, data);
+    this.liveView.pushSoon(tournamentId);
 
     // Match-finished broadcast can stay public (it's just W/L, no answer).
     if (['WON', 'LOST', 'FINISHED'].includes(data.matchStatus)) {
@@ -401,6 +411,7 @@ export class RealtimeService implements OnModuleInit {
       this.gateway.emitQuestionLocked(tournamentId);
       this.gateway.setGamePhase(tournamentId, 'locked');
     }
+    this.liveView.pushSoon(tournamentId);
   }
 
   /**
@@ -413,11 +424,16 @@ export class RealtimeService implements OnModuleInit {
     // The reveal is the end of the question, so end it. On the timer path this
     // has already happened and does nothing.
     this.closeQuestion(tournamentId);
+    // The view's own record of the reveal, so it can say "revealed" to a
+    // screen that joins afterwards. Set before the event and before the push,
+    // so no view can go out claiming otherwise.
+    this.liveView.markRevealed(tournamentId, buf.questionId || this.gateway.getGameState(tournamentId)?.questionId);
     this.gateway.emitJudgementsRevealed(tournamentId, {
       judgements: buf.judgements,
       correctAnswer: buf.correctAnswer,
     });
     this.pendingReveals.delete(tournamentId);
+    this.liveView.pushSoon(tournamentId);
   }
 
   /** Admin-only emit for cases like UNDO where we don't want to surface anything to players. */

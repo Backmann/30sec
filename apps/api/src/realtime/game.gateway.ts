@@ -178,6 +178,44 @@ export class GameGateway implements OnGatewayConnection, OnGatewayDisconnect {
   emitMatchFinished(tid: string, data: any) { this.server.to(`tournament:${tid}`).emit('match_finished', data); }
   emitReactionUpdated(tid: string, qid: string, reactions: any[]) { this.server.to(`tournament:${tid}`).emit('reactions_updated', { questionId: qid, reactions }); }
 
+  /**
+   * Everybody watching this match, grouped by who they are.
+   *
+   * One entry per distinct viewer, carrying all of that viewer's sockets —
+   * the same person with the match open in two tabs is one audience, not two.
+   * The admin room is folded in because the host's screen is in both, and
+   * building their view twice would send it to them twice.
+   *
+   * This is what makes a server-side view model possible at all: what a
+   * spectator may see and what a player may see are different, so the room
+   * cannot be sent one message. It can be sent one message per viewer, built
+   * from one load.
+   */
+  liveAudiences(tournamentId: string): Array<{ key: string; role: string; userId: string; socketIds: string[] }> {
+    const rooms = this.server?.sockets?.adapter?.rooms;
+    const watching = new Set<string>([
+      ...(rooms?.get(`tournament:${tournamentId}`) ?? []),
+      ...(rooms?.get(`admin:${tournamentId}`) ?? []),
+    ]);
+
+    const byViewer = new Map<string, { key: string; role: string; userId: string; socketIds: string[] }>();
+    for (const socketId of watching) {
+      const user = this.connectedUsers.get(socketId) ?? { userId: 'anonymous', role: 'guest', nickname: '' };
+      const key = `${user.role}|${user.userId}`;
+      const entry = byViewer.get(key) ?? { key, role: user.role, userId: user.userId, socketIds: [] };
+      entry.socketIds.push(socketId);
+      byViewer.set(key, entry);
+    }
+    return [...byViewer.values()];
+  }
+
+  /** The whole picture of the match, to one viewer's sockets. */
+  emitLiveView(socketIds: string[], view: unknown) {
+    for (const socketId of socketIds) {
+      this.server.to(socketId).emit('live_view', view);
+    }
+  }
+
   getOnlineCount(tid?: string): number {
     if (tid) { const r = this.server?.sockets?.adapter?.rooms?.get(`tournament:${tid}`); return r?.size || 0; }
     return this.connectedUsers.size;

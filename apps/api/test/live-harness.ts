@@ -178,6 +178,11 @@ export class Watcher {
     return this.seen.find((e) => e.name === name);
   }
 
+  /** The most recent event of one kind — for state that is replaced, not accumulated. */
+  last(name: string): SeenEvent | undefined {
+    return [...this.seen].reverse().find((e) => e.name === name);
+  }
+
   /**
    * Waits until this screen has been sent `atLeast` events of this kind.
    *

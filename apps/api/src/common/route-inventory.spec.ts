@@ -49,6 +49,13 @@ const PUBLIC_ROUTES: readonly string[] = [
   'GET /api/tournaments/:id/public-live',
   'GET /api/spectator/live/:tournamentId',
 
+  // The one description of a live match, for every screen — host, player,
+  // spectator, stream overlay. Signing in is optional because watching is;
+  // what the asker may see is decided inside buildLiveView by the canonical
+  // disclosure rule, and the correct answer is not in it until answering is
+  // over.
+  'GET /api/tournaments/:id/view',
+
   // Reaction counts and the reaction catalogue — aggregates, no identities.
   'GET /api/reactions/types',
   'GET /api/reactions/:tournamentId/:questionId',
@@ -79,6 +86,9 @@ const PUBLIC_ROUTES: readonly string[] = [
 const REVEALING_ROUTES: readonly string[] = [
   // The audience's reveal, during judging.
   'GET /api/tournaments/:id/public-live',
+  // Every screen's one view of the match, which carries the answer on the
+  // same terms as the screens it replaces.
+  'GET /api/tournaments/:id/view',
   // A player's own screen after a reload: at judging, or once their own
   // answer has been ruled on.
   'GET /api/tournaments/:id/game-state',

@@ -1,6 +1,7 @@
 import { LiveApi, Watcher, asUser, startLiveApi, truncateAll } from '../../test/live-harness';
 import { makeAdmin, makeUser } from '../../test/factories';
 import { questionTimings } from '../common/game-rules';
+import { sameLivePicture } from './live-view';
 
 /**
  * A whole match, played against the real API by real clients.
@@ -578,5 +579,112 @@ describe('a match, played end to end', () => {
     const asHost = await host.http.get(`/answer-variants/question/${questionIds[7]}`);
     expect(asHost.status).toBe(200);
     expect(asHost.body).toHaveLength(1);
+  });
+
+  it('describes the match once, and the same way, to every screen', async () => {
+    // The bug class this is for: the host's screen is fed by a poll, the
+    // player's by a socket, and neither path feeds every screen — so a fault
+    // in either shows up on some screens and not others while the server
+    // stays healthy and the unit tests stay green. With one view model there
+    // is one object to compare, and this compares it: what arrived over the
+    // socket against what the route returns, for the same viewer, at the same
+    // moment in the same question.
+    //
+    // A wider answering window, so the question cannot turn over between the
+    // push and the poll and make two correct pictures look different.
+    const previousWindow = process.env.ANSWERING_MS;
+    process.env.ANSWERING_MS = '4000';
+    try {
+      const questionId = questionIds[8];
+      const baseline = players.map((p) => p.watcher.all('live_view').length);
+      const hostBaseline = host.watcher.all('live_view').length;
+      const spectatorBaseline = spectator.all('live_view').length;
+
+      const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+      expect(launched.status).toBeLessThan(300);
+      await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 9)));
+
+      // Every screen in the room is sent the new picture, not just the ones
+      // that happen to be listening for the right event.
+      await Promise.all(
+        players.map((p, i) => p.watcher.waitForCount('live_view', baseline[i] + 1)),
+      );
+      await host.watcher.waitForCount('live_view', hostBaseline + 1);
+      await spectator.waitForCount('live_view', spectatorBaseline + 1);
+
+      const pushed = players[0].watcher.last('live_view')!.payload;
+      const polled = await players[0].http.get(`/tournaments/${tournamentId}/view`);
+      expect(polled.status).toBe(200);
+
+      // The assertion the whole change exists for.
+      expect(sameLivePicture(pushed, polled.body)).toBe(true);
+      expect(pushed.question.questionId).toBe(questionId);
+      expect(['reading', 'answering']).toContain(pushed.phase);
+
+      // Absolute deadlines, so the client counts the seconds itself — which
+      // is what replaces thirty timer ticks a question with one message.
+      expect(pushed.clock.readingEndsAt).toBeGreaterThan(0);
+      expect(pushed.clock.answeringEndsAt).toBeGreaterThan(pushed.clock.readingEndsAt);
+      expect(typeof pushed.serverNow).toBe('number');
+
+      // A player's view carries no answer and nobody else's answers.
+      expect(JSON.stringify(pushed)).not.toContain(SENTINEL(9));
+      expect(pushed.answers).toBeUndefined();
+      expect(pushed.answerGroups).toBeUndefined();
+      expect(pushed.revealed).toBe(false);
+      expect(pushed.me.isPlayer).toBe(true);
+      expect(pushed.me.answered).toBe(false);
+      expect(pushed.audience).toBe('player');
+
+      // The host's view of the same moment: the same question and phase, plus
+      // the things only the host may have.
+      const hostView = host.watcher.last('live_view')!.payload;
+      expect(hostView.audience).toBe('host');
+      expect(hostView.question.questionId).toBe(pushed.question.questionId);
+      expect(hostView.question.localizations[0].correctAnswer).toBe(SENTINEL(9));
+      expect(Array.isArray(hostView.answerGroups)).toBe(true);
+      expect(hostView.judging).toBeDefined();
+
+      // A spectator with no account: no answer, no answers, nobody's own
+      // standing to report.
+      const spectatorView = spectator.last('live_view')!.payload;
+      expect(spectatorView.audience).toBe('spectator');
+      expect(spectatorView.me).toBeNull();
+      expect(JSON.stringify(spectatorView)).not.toContain(SENTINEL(9));
+
+      // An answer is a change to the picture, so it is pushed.
+      const answerBaseline = host.watcher.all('live_view').length;
+      expect(
+        (await players[1].http.post('/answers/submit', { tournamentId, questionId, answerText: 'догадка' })).status,
+      ).toBeLessThan(300);
+      await host.watcher.waitForCount('live_view', answerBaseline + 1);
+      const afterAnswer = host.watcher.last('live_view')!.payload;
+      expect(afterAnswer.players.find((p: any) => p.userId === players[1].id).answered).toBe(true);
+      expect(afterAnswer.revision).toBeGreaterThan(hostView.revision);
+
+      // And the player who answered still learns nothing about it.
+      const theirs = await players[1].http.get(`/tournaments/${tournamentId}/view`);
+      expect(theirs.body.me.answered).toBe(true);
+      expect(theirs.body.me.decision).toBeNull();
+      expect(JSON.stringify(theirs.body)).not.toContain(SENTINEL(9));
+
+      // Let the clock close it, which reveals to everyone.
+      await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 9)));
+      await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 9)));
+    } finally {
+      process.env.ANSWERING_MS = previousWindow;
+    }
+  });
+
+  it('says the reveal has happened, to a screen that asks afterwards', async () => {
+    const view = await players[0].http.get(`/tournaments/${tournamentId}/view`);
+    expect(view.status).toBe(200);
+    expect(view.body.revealed).toBe(true);
+    // Answering is over, so the answer is nobody's advantage any more.
+    expect(view.body.question.localizations[0].correctAnswer).toBe(SENTINEL(9));
+    // And the rulings behind everyone's score are visible, which is what the
+    // reveal is.
+    expect(view.body.players.every((p: any) => p.decision !== undefined)).toBe(true);
+    expect(view.body.me.decision).toBe('REJECTED');
   });
 });
