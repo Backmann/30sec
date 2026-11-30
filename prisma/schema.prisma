@@ -101,6 +101,7 @@ model User {
   notifications      Notification[]
   adminLogs          AdminLog[]
   createdQuestions   Question[]              @relation("QuestionCreator")
+  answerVariants     AnswerVariant[]         @relation("AnswerVariantCreator")
   tournamentRequests TournamentRequest[]
 
   @@index([role, isActive])
@@ -257,6 +258,7 @@ model Question {
   votes            QuestionVote[]
   questionImages   QuestionImage[]
   answerImages     AnswerImage[]
+  answerVariants   AnswerVariant[]
 
   @@map("questions")
 }
@@ -301,6 +303,42 @@ model QuestionLocalization {
   @@unique([questionId, language])
   @@index([language])
   @@map("question_localizations")
+}
+
+/// An answer the host has decided is also right.
+///
+/// Judging used to be work done from scratch every time: ruling "Бонапарт"
+/// correct when the reference answer says "Наполеон" settled that one answer
+/// for that one player, and the next player who typed it — in this match or in
+/// any later tournament — had to be ruled on again. A variant recorded here
+/// turns that single decision into something the question keeps, which is what
+/// makes judging an investment in the question bank rather than a chore.
+///
+/// `normalized` is the comparable form from common/answer-matching, stored so
+/// that the uniqueness is the one the comparison actually uses: "Бонапарт" and
+/// "бонапарт!" must not become two variants. It is written by the application,
+/// never by hand, and the unique index is what makes a double click harmless.
+///
+/// `language` records which localization the host was looking at. It is
+/// deliberately NOT used to filter matches: the correct answers themselves are
+/// compared across every language a question has, and a variant must behave
+/// the same way, or a Russian player's accepted spelling would stop working on
+/// a German screen.
+model AnswerVariant {
+  id         String   @id @default(uuid())
+  questionId String   @map("question_id")
+  language   String?  @db.VarChar(5)
+  text       String
+  normalized String
+  createdBy  String   @map("created_by")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  creator  User     @relation("AnswerVariantCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@unique([questionId, normalized])
+  @@index([questionId])
+  @@map("answer_variants")
 }
 
 model TournamentQuestion {

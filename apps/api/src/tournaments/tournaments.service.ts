@@ -11,6 +11,7 @@ import { QUESTIONS_PER_TOURNAMENT, derivePhase } from '../common/game-rules';
 import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
 import { EXACT_MATCH_REASON } from '../common/answer-matching';
 import { groupAnswers, judgingLoad } from '../common/answer-grouping';
+import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
 
 const RQ = QUESTIONS_PER_TOURNAMENT;
 
@@ -48,6 +49,7 @@ export class TournamentsService {
     private readonly notifications: NotificationsService,
     private readonly queue: QueueService,
     private readonly playerStats: PlayerStatsService,
+    private readonly variants: AnswerVariantsService,
   ) {}
 
   // Helper: notify user in-app + email
@@ -500,9 +502,12 @@ export class TournamentsService {
         judgementId: a.judgement?.id || null,
       }));
 
+      // The reference answers plus the variants the host has taught this
+      // question, so "совпал с эталоном" on the screen means the same thing
+      // the automatic acceptance means.
       answerGroups = groupAnswers(
         currentAnswers,
-        currentTQ.question.localizations.map((l) => l.correctAnswerLocalized),
+        await this.variants.referencesFor(currentTQ.questionId),
         { autoReasonCode: EXACT_MATCH_REASON },
       );
       judging = judgingLoad(answerGroups);

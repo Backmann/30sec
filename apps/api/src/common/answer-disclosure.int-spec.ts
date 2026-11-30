@@ -8,6 +8,8 @@ import { SpectatorsService } from '../spectators/spectators.service';
 import { ProfilesService } from '../profiles/profiles.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
+import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
+import { JudgementsService } from '../judgements/judgements.service';
 
 /**
  * One property, asserted against every door a player or a visitor can open:
@@ -60,9 +62,26 @@ describe('a running question keeps its answer (integration)', () => {
       notifications as any,
       queue as any,
       new PlayerStatsService(prisma as any),
+      new AnswerVariantsService(prisma as any),
     );
   const votes = () => new VotesService(prisma as any, new AchievementsService(prisma as any));
-  const answers = () => new AnswersService(prisma as any, realtime as any);
+  const judgements = () =>
+    new JudgementsService(
+      prisma as any,
+      realtime as any,
+      notifications as any,
+      queue as any,
+      new AchievementsService(prisma as any),
+      new PlayerStatsService(prisma as any),
+      new AnswerVariantsService(prisma as any),
+    );
+  // Judging is real rather than stubbed: submitting an answer now accepts an
+  // exact match on the spot, and that is a path answers reach the host's
+  // screen by. A stub here would make these tests pass without ever running
+  // it — which is what happened when the dependency was simply missing: the
+  // submission swallowed the resulting TypeError and carried on.
+  const answers = () =>
+    new AnswersService(prisma as any, realtime as any, judgements() as any);
   const spectators = () =>
     new SpectatorsService(
       prisma as any,

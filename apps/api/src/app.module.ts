@@ -10,6 +10,7 @@ import { TournamentsModule } from './tournaments/tournaments.module';
 import { QuestionsModule } from './questions/questions.module';
 import { AnswersModule } from './answers/answers.module';
 import { JudgementsModule } from './judgements/judgements.module';
+import { AnswerVariantsModule } from './answer-variants/answer-variants.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { RanksModule } from './ranks/ranks.module';
 import { SpectatorsModule } from './spectators/spectators.module';
@@ -45,6 +46,7 @@ import { TournamentRequestsModule } from './tournament-requests/tournament-reque
     QuestionsModule,
     AnswersModule,
     JudgementsModule,
+    AnswerVariantsModule,
     ProfilesModule,
     RanksModule,
     SpectatorsModule,
