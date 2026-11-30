@@ -178,17 +178,29 @@ export class Watcher {
     return this.seen.find((e) => e.name === name);
   }
 
-  /** Waits for one more event of this kind than it has already seen. */
-  async waitFor(name: string, timeoutMs = 5000): Promise<SeenEvent> {
-    const already = this.all(name).length;
+  /**
+   * Waits until this screen has been sent `atLeast` events of this kind.
+   *
+   * A count rather than "one more than now", which is what this was first and
+   * why it could not work: launching a question emits to the room inside the
+   * request, so the event has already arrived by the time the caller gets the
+   * response back and starts waiting. Waiting for the NEXT one then waits for
+   * a question nobody asked.
+   *
+   * Counting from the start also makes the number itself an assertion — after
+   * the fifth question every screen must be on its fifth reveal, no more.
+   */
+  async waitForCount(name: string, atLeast: number, timeoutMs = 8000): Promise<SeenEvent> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const events = this.all(name);
-      if (events.length > already) return events[events.length - 1];
+      if (events.length >= atLeast) return events[atLeast - 1];
       await new Promise((r) => setTimeout(r, 10));
     }
+    const got = this.all(name).length;
     throw new Error(
-      `${this.name}: no "${name}" within ${timeoutMs}ms. Saw: ${[...new Set(this.seen.map((e) => e.name))].join(', ') || 'nothing'}`,
+      `${this.name}: wanted ${atLeast} "${name}" within ${timeoutMs}ms, saw ${got}. ` +
+        `Events in all: ${[...new Set(this.seen.map((e) => e.name))].join(', ') || 'nothing'}`,
     );
   }
 

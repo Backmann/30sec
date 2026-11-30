@@ -149,7 +149,9 @@ describe('a match, played end to end', () => {
     const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
     expect(launched.status).toBeLessThan(300);
 
-    await Promise.all(players.map((p) => p.watcher.waitFor('question_started')));
+    // After the Nth launch every screen must be on its Nth question — the
+    // number is the assertion.
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', index + 1)));
 
     const answering = opts.someoneStaysSilent ? players.slice(0, -1) : players;
     const { readingMs } = questionTimings();
@@ -182,7 +184,7 @@ describe('a match, played end to end', () => {
       expect(ruled.status).toBeLessThan(300);
     }
 
-    await Promise.all(players.map((p) => p.watcher.waitFor('judgements_revealed', 8000)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', index + 1)));
     return state.body;
   }
 
@@ -228,7 +230,7 @@ describe('a match, played end to end', () => {
     // different games.
     const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
     expect(launched.status).toBeLessThan(300);
-    await Promise.all(players.map((p) => p.watcher.waitFor('question_started')));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_started', 2)));
 
     const seenByHost = await host.http.get(`/tournaments/${tournamentId}/live-state`);
     const seenByPlayer = await players[0].http.get(`/tournaments/${tournamentId}/game-state`);
@@ -238,8 +240,8 @@ describe('a match, played end to end', () => {
 
     // Let this one run out on its own, with nobody answering: the deadline
     // must close the question and release the reveal by itself.
-    await Promise.all(players.map((p) => p.watcher.waitFor('question_locked', 8000)));
-    await Promise.all(players.map((p) => p.watcher.waitFor('judgements_revealed', 8000)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('question_locked', 2)));
+    await Promise.all(players.map((p) => p.watcher.waitForCount('judgements_revealed', 2)));
   });
 
   it('rules against everyone who said nothing, once the clock runs out', async () => {
@@ -302,11 +304,11 @@ describe('a match, played end to end', () => {
   it('tells a screen that joins mid-question where the question already is', async () => {
     const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
     expect(launched.status).toBeLessThan(300);
-    await players[0].watcher.waitFor('question_started');
+    await players[0].watcher.waitForCount('question_started', 5);
 
     const latecomer = await Watcher.connect(api.url, 'latecomer');
     latecomer.joinTournament(tournamentId);
-    const restored = await latecomer.waitFor('game_state_restore', 5000);
+    const restored = await latecomer.waitForCount('game_state_restore', 1);
 
     expect(restored.payload.questionId).toBe(questionIds[4]);
     expect(['reading', 'answering', 'locked']).toContain(restored.payload.phase);
