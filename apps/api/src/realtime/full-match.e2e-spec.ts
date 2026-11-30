@@ -197,6 +197,11 @@ describe('a whole match, with the process dying in the middle', () => {
           if (judged > 0) break;
           await new Promise((r) => setTimeout(r, 100));
         }
+        const after = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+        console.log(
+          `после перезапуска: фаза ${after.body?.phase}, секунд ${after.body?.timerSeconds}, ` +
+            `вопрос ${after.body?.currentQuestion?.questionId}, решений ${judged}`,
+        );
         expect(judged).toBeGreaterThan(0);
 
         // And the match goes on: the next question launches normally.
@@ -209,9 +214,12 @@ describe('a whole match, with the process dying in the middle', () => {
         // was in — a bare status code here costs a whole CI round to explain.
         const tournament = await api.prisma.tournament.findUnique({ where: { id: tournamentId } });
         const used = await api.prisma.tournamentQuestion.count({ where: { tournamentId, isUsed: true } });
+        const live = await host.http.get(`/tournaments/${tournamentId}/live-state`);
         throw new Error(
           `Запуск вопроса ${q + 1} отклонён: ${launched.status} ${JSON.stringify(launched.body)}; ` +
-            `турнир ${tournament?.status}, использовано вопросов ${used}, играют ${active.size}`,
+            `турнир ${tournament?.status}, использовано вопросов ${used}, играют ${active.size}; ` +
+            `живое состояние: фаза ${live.body?.phase}, секунд ${live.body?.timerSeconds}, ` +
+            `вопрос ${live.body?.currentQuestion?.questionId}`,
         );
       }
 
