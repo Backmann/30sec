@@ -245,6 +245,34 @@ describe('a match, played end to end', () => {
     }
   });
 
+  it('reveals, to each player, the verdict their own screen needs', async () => {
+    // The player's screen builds its panel — "correct" or "not this time",
+    // the right answer, the new score — out of this payload: their own entry,
+    // found by user id. It had been reading `judgement_made` instead, which
+    // goes to the host's room alone and so never reaches a player at all, and
+    // the panel simply never appeared while the score moved anyway.
+    //
+    // This is the contract that fix depends on, asserted from the outside:
+    // every active player gets an entry of their own, with a decision, a
+    // score and the answer.
+    for (const p of players) {
+      const reveal = p.watcher.first('judgements_revealed')!.payload;
+      expect(reveal.correctAnswer).toBe(SENTINEL(1));
+
+      const mine = reveal.judgements.find((j: any) => j.userId === p.id);
+      expect(mine).toBeDefined();
+      expect(['ACCEPTED', 'REJECTED']).toContain(mine.decision);
+      expect(typeof mine.scoreUser).toBe('number');
+      expect(typeof mine.scoreSystem).toBe('number');
+      expect(mine.matchStatus).toBeTruthy();
+    }
+
+    // And everybody's entry is in everybody's copy: the reveal is one event
+    // to the room, not a private message each.
+    const seenByFirst = players[0].watcher.first('judgements_revealed')!.payload;
+    expect(seenByFirst.judgements).toHaveLength(players.length);
+  });
+
   it('agrees with the host\'s screen about the phase', async () => {
     // The two transports, compared directly. The host polls; the players are
     // pushed to. If these ever disagree, people in the same match see
