@@ -59,7 +59,16 @@ export interface LiveApi {
   stop(): Promise<void>;
 }
 
-export async function startLiveApi(): Promise<LiveApi> {
+/**
+ * Boots the application, optionally on a port of the caller's choosing.
+ *
+ * A fixed port is what makes a restart testable: the production container
+ * comes back on the same address, so the clients' reconnection finds it. With
+ * a random port the second boot would be a different server as far as every
+ * client is concerned, and the thing being tested — that a question in flight
+ * survives the process dying — would not be the thing being measured.
+ */
+export async function startLiveApi(opts: { port?: number } = {}): Promise<LiveApi> {
   prepareEnvironment();
 
   // Imported here, after the environment is set.
@@ -72,7 +81,7 @@ export async function startLiveApi(): Promise<LiveApi> {
   const app = moduleRef.createNestApplication();
   configureApp(app, { cors: false });
   await app.init();
-  await app.listen(0, '127.0.0.1');
+  await app.listen(opts.port ?? 0, '127.0.0.1');
 
   const url = (await app.getUrl()).replace('[::1]', '127.0.0.1');
   const jwt = app.get(JwtService);
