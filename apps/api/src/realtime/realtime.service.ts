@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { GameGateway } from './game.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameStateStore } from './game-state.store';
@@ -6,7 +6,7 @@ import { deriveMatchStatus, questionTimings } from '../common/game-rules';
 import { LiveViewService } from './live-view.service';
 
 @Injectable()
-export class RealtimeService implements OnModuleInit {
+export class RealtimeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RealtimeService.name);
   // Map<tournamentId, { readingTimeout, answerInterval?, data }>
   private activeTimers = new Map<string, any>();
@@ -54,6 +54,35 @@ export class RealtimeService implements OnModuleInit {
         this.logger.warn(`Could not resume ${tournamentId}: ${err.message}`);
       }
     }
+  }
+
+  /**
+   * Put the timers down on the way out.
+   *
+   * A question's schedule is a setTimeout and a setInterval in this process,
+   * and nothing was clearing them when the application shut down. During a
+   * graceful stop that leaves a timer able to fire against an application
+   * that is closing: it emits into a socket server that is going away and
+   * calls autoRejectMissing, which writes judgements and scores through a
+   * Prisma client that is disconnecting. Whatever that leaves behind is
+   * written during the seconds a container is being replaced, and nobody is
+   * watching then.
+   *
+   * The question itself is not lost by this: its deadlines are absolute and
+   * stored in Redis, and onModuleInit above picks it back up — which is the
+   * whole design. Dropping the timers is how the old process stops competing
+   * with the new one for the same question.
+   */
+  onModuleDestroy() {
+    for (const [tournamentId, entry] of this.activeTimers.entries()) {
+      if (entry?.readingTimeout) clearTimeout(entry.readingTimeout);
+      if (entry?.answerInterval) clearInterval(entry.answerInterval);
+      this.logger.log(`Timers for ${tournamentId} stood down for shutdown`);
+    }
+    this.activeTimers.clear();
+    // Buffered rulings belong to the process that buffered them. The question
+    // they belong to is re-read from Redis by whoever starts next.
+    this.pendingReveals.clear();
   }
 
   /**
