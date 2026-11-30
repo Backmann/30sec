@@ -59,7 +59,7 @@ describe('a match, played end to end', () => {
     // needs more than a nickname, and a player needs a stats row, and both
     // are the kind of thing that is wrong in exactly one place if every test
     // builds its own people.
-    const adminUser = await makeAdmin(prisma, { nickname: 'host', isEmailVerified: true });
+    const adminUser = await makeAdmin(prisma, { nickname: 'host', emailVerifiedAt: new Date() });
     const hostToken = await api.tokenFor(adminUser.id, adminUser.email, 'ADMIN');
 
     const tournament = await prisma.tournament.create({
@@ -97,7 +97,7 @@ describe('a match, played end to end', () => {
 
     players = [];
     for (const nickname of ['first', 'second', 'third', 'fourth']) {
-      const user = await makeUser(prisma, { nickname, isEmailVerified: true });
+      const user = await makeUser(prisma, { nickname, emailVerifiedAt: new Date() });
       // APPROVED, not PLAYING: starting a tournament refuses to run without
       // an approved participant, and promotes them itself. Seeding the state
       // the start produces would skip the thing being tested.
@@ -114,7 +114,7 @@ describe('a match, played end to end', () => {
       });
     }
 
-    const onlookerUser = await makeUser(prisma, { nickname: 'onlooker', isEmailVerified: true });
+    const onlookerUser = await makeUser(prisma, { nickname: 'onlooker', emailVerifiedAt: new Date() });
     const onlookerToken = await api.tokenFor(onlookerUser.id, onlookerUser.email, 'USER');
 
     host = {
