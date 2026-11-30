@@ -51,3 +51,15 @@ jobs:
           init=$(POSTGRES_PASSWORD=ci REDIS_PASSWORD=ci docker compose config --format json | jq -r '.services.api.init')
           [ "$init" = true ] || { echo "the api service in docker-compose.yml has no init: true (got: $init)"; exit 1; }
           echo "OK: telemetry off in the image, init for the api"
+
+      # Redis holds the live state of a running match, so that it survives a
+      # restart of its own container is a game rule, not a preference.
+      - name: Redis keeps the live match across its own restart
+        run: |
+          touch .env
+          cmd=$(POSTGRES_PASSWORD=ci REDIS_PASSWORD=ci docker compose config --format json |
+            jq -r '.services.redis.command | if type == "array" then join(" ") else . end')
+          case "$cmd" in
+            *"--appendonly yes"*) echo "OK: redis runs with the append log" ;;
+            *) echo "the redis service lost --appendonly yes (command: $cmd)"; exit 1 ;;
+          esac
