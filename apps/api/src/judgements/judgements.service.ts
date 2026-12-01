@@ -6,6 +6,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { TournamentsService } from '../tournaments/tournaments.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { QueueService } from '../queues/queue.service';
 import { JudgeAnswerDto } from './dto/judge-answer.dto';
@@ -37,6 +38,7 @@ export class JudgementsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
+    private readonly tournaments: TournamentsService,
     private readonly notifications: NotificationsService,
     private readonly queue: QueueService,
     private readonly achievements: AchievementsService,
@@ -275,6 +277,13 @@ export class JudgementsService {
       } catch (err: any) {
         failed.push({ answerId: answer.id, error: err?.message ?? 'не удалось оценить' });
       }
+    }
+
+    // Решение могло оказаться последним в турнире: играть больше некому.
+    // Проверка дешёвая и идемпотентная — три счёта по индексу, — и делает
+    // она ровно то же, что кнопка ведущего.
+    if (answers.length) {
+      await this.tournaments.finishIfNobodyLeft(answers[0].tournamentId);
     }
 
     return { decided, skipped, failed, remembered };

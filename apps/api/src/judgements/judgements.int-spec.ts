@@ -4,6 +4,7 @@ import { JudgementsService } from './judgements.service';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
 import { AchievementsService } from '../achievements/achievements.service';
 import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
+import { TournamentsService } from '../tournaments/tournaments.service';
 
 /**
  * Judging is where a match is actually decided: the ruling, the score, the
@@ -18,9 +19,16 @@ describe('JudgementsService (integration)', () => {
   const realtime = {
     judgementReady: jest.fn(),
     adminOnlyJudgement: jest.fn(),
+    // Турнир может закончиться сам внутри решения судьи, и тогда об этом
+    // объявляется всем экранам.
+    tournamentFinished: jest.fn(),
+    broadcastTournamentListUpdate: jest.fn(),
   };
   const notifications = { create: jest.fn() };
-  const queue = { addEmail: jest.fn(), scheduleTournamentReminder: jest.fn() };
+  // queueEmail среди заглушек, потому что завершение турнира рассылает письма:
+  // с 01.12.2026 турнир может закончиться сам, когда играть стало некому, и
+  // это происходит прямо из решения судьи.
+  const queue = { addEmail: jest.fn(), scheduleTournamentReminder: jest.fn(), queueEmail: jest.fn() };
 
   function service() {
     const achievements = new AchievementsService(prisma as any);
@@ -28,6 +36,9 @@ describe('JudgementsService (integration)', () => {
     return new JudgementsService(
       prisma as any,
       realtime as any,
+      // Настоящий: он считает участников и, если играть стало некому,
+      // заканчивает турнир той же кнопкой, что и ведущий.
+      new TournamentsService(prisma as any, realtime as any, notifications as any, queue as any, playerStats, new AnswerVariantsService(prisma as any)),
       notifications as any,
       queue as any,
       achievements,
