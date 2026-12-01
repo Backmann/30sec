@@ -442,7 +442,8 @@ export class TournamentsService {
       where: { id: userId },
       select: { role: true },
     });
-    if (!maySeeAnswers(user?.role)) throw new NotFoundException('Not found');
+    const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
+    if (!isAdmin) throw new NotFoundException('Not found');
 
     const tournament = await this.prisma.tournament.findUnique({
       where: { id: tournamentId },
