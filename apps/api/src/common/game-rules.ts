@@ -127,10 +127,28 @@ export function applyJudgement(
  */
 export function derivePhase(
   now: number,
-  state: { readingEndsAt?: number; answeringEndsAt?: number } | null | undefined,
+  state: { readingEndsAt?: number; answeringEndsAt?: number; phase?: string } | null | undefined,
 ): { phase: QuestionPhase; timerSeconds: number } {
   if (!state || typeof state.readingEndsAt !== 'number' || typeof state.answeringEndsAt !== 'number') {
     return { phase: 'idle', timerSeconds: 0 };
+  }
+  // A question that has been closed is closed, whatever its clock still says.
+  //
+  // There are two ways a question ends: the clock runs out, or everyone has
+  // been judged and the answer is revealed early. This function knew only the
+  // first, so after an early reveal it went on reporting "answering" for the
+  // rest of a window everybody had already finished with. The host's screen
+  // therefore kept counting down, offered no way to start the next question,
+  // and ignored the launch key — while the players were already looking at
+  // the answer. The server allowed the launch all along (see the guard in
+  // launchQuestion, which checks this same stored phase); only the view
+  // disagreed, and the view is what the host sees.
+  //
+  // In this run that cost 118 seconds of a browser test. In a real match it
+  // is up to thirty seconds of silence after every question that finished
+  // early — the pause this whole change exists to remove.
+  if (state.phase === 'locked') {
+    return { phase: 'judging', timerSeconds: 0 };
   }
   if (now < state.readingEndsAt) {
     return { phase: 'reading', timerSeconds: Math.ceil((state.readingEndsAt - now) / 1000) };

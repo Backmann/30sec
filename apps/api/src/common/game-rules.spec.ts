@@ -165,6 +165,49 @@ describe('derivePhase', () => {
     // This is what lets a reconnecting client land in the right place.
     expect(derivePhase(35_000, state)).toEqual({ phase: 'answering', timerSeconds: 15 });
   });
+
+  describe('a question that was closed early', () => {
+    /**
+     * A question ends two ways: the clock runs out, or everybody has been
+     * judged and the answer is revealed early. This function knew only the
+     * clock, so after an early reveal it kept reporting "answering" for the
+     * rest of a window everybody had finished with — the host's screen went
+     * on counting down, offered no way to start the next question and
+     * ignored the launch key, while the players were already reading the
+     * answer. The server allowed the launch the whole time; only the view
+     * disagreed, and the view is what the host sees.
+     *
+     * Found by a browser test, which spent 118 of its 120 seconds waiting
+     * for a button that was waiting for a clock.
+     */
+    const closed = { ...state, phase: 'locked' };
+
+    it('is over, whatever its clock says', () => {
+      // Mid-reading, mid-answering, and after: all the same once it is shut.
+      expect(derivePhase(0, closed)).toEqual({ phase: 'judging', timerSeconds: 0 });
+      expect(derivePhase(35_000, closed)).toEqual({ phase: 'judging', timerSeconds: 0 });
+      expect(derivePhase(999_999, closed)).toEqual({ phase: 'judging', timerSeconds: 0 });
+    });
+
+    it('shows no countdown, because there is nothing left to count', () => {
+      expect(derivePhase(35_000, closed).timerSeconds).toBe(0);
+    });
+
+    it('leaves a running question alone', () => {
+      // The phases the gateway stores while a question is live must not be
+      // mistaken for the closing one.
+      expect(derivePhase(35_000, { ...state, phase: 'answering' }).phase).toBe('answering');
+      expect(derivePhase(10_000, { ...state, phase: 'answering' }).phase).toBe('reading');
+      expect(derivePhase(35_000, { ...state, phase: undefined }).phase).toBe('answering');
+    });
+
+    it('is still idle when there is no question at all', () => {
+      expect(derivePhase(1000, { phase: 'locked' } as any)).toEqual({
+        phase: 'idle',
+        timerSeconds: 0,
+      });
+    });
+  });
 });
 
 describe('answeredDuringReading', () => {

@@ -71,11 +71,24 @@ export interface AnswerGroup {
  * The order is deliberate: what still needs a person comes first, biggest
  * groups before small ones, and the players who said nothing come last —
  * they are settled by the clock, not by the host.
+ *
+ * `stableOrder` drops the "biggest first" part, and it exists for the window
+ * in which answers are still arriving. Sorting by size is right once the
+ * question is shut and the sizes are final; while it is open, every new
+ * answer that joins an existing group changes that group's size and can lift
+ * it past the one the host is looking at. With a keyboard shortcut bound to
+ * "the first group still waiting", a list that rearranges itself under the
+ * host's fingers is a wrong ruling waiting to happen — so while the question
+ * is open the groups stay in the order they first appeared, and the host's
+ * eye and the shortcut agree.
+ *
+ * Settled groups still sink, which is what makes repeated presses walk down
+ * the list; only the size comparison is suspended.
  */
 export function groupAnswers(
   answers: AnswerForGrouping[],
   references: unknown[] = [],
-  opts: { autoReasonCode?: string } = {},
+  opts: { autoReasonCode?: string; stableOrder?: boolean } = {},
 ): AnswerGroup[] {
   const autoReason = opts.autoReasonCode ?? 'EXACT_MATCH';
   const byKey = new Map<string, AnswerGroup & { firstSeen: number }>();
@@ -142,7 +155,7 @@ export function groupAnswers(
     const aPending = a.pendingAnswerIds.length > 0;
     const bPending = b.pendingAnswerIds.length > 0;
     if (aPending !== bPending) return aPending ? -1 : 1;
-    if (a.count !== b.count) return b.count - a.count;
+    if (!opts.stableOrder && a.count !== b.count) return b.count - a.count;
     return a.firstSeen - b.firstSeen;
   });
 
