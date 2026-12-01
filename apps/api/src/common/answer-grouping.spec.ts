@@ -149,6 +149,79 @@ describe('groupAnswers', () => {
   it('is empty for a question nobody has answered yet', () => {
     expect(groupAnswers([])).toEqual([]);
   });
+
+  describe('while the question is still open', () => {
+    /**
+     * The hazard this guards against, in order of events:
+     *
+     *   1. Someone answers "Суворов". It is the only pending group, so it is
+     *      first, and the host looks at it.
+     *   2. A second player answers "Наполеон", joining the group that one
+     *      player had already given — now a group of two.
+     *   3. Sorted by size, that group jumps above "Суворов".
+     *   4. The host presses 1, meaning the answer they were reading.
+     *
+     * With the sizes still moving, step 4 rules on the wrong group. The
+     * shortcut is bound to "the first group still waiting", so the only way
+     * the host's eye and the keyboard can agree is for the list to hold
+     * still until the question is shut.
+     */
+    const stillArriving = [
+      answer({ id: 'a', answerText: 'Наполеон' }),
+      answer({ id: 'b', answerText: 'Суворов' }),
+      answer({ id: 'c', answerText: 'наполеон' }),
+    ];
+
+    it('keeps the groups in the order they appeared', () => {
+      const groups = groupAnswers(stillArriving, [], { stableOrder: true });
+      expect(groups.map((g) => g.key)).toEqual(['наполеон', 'суворов']);
+    });
+
+    it('and sorts by size again once it is shut', () => {
+      // Same answers, no stableOrder: the group of two comes first, which is
+      // the right order for judging and the wrong one for a moving list.
+      const groups = groupAnswers(stillArriving);
+      expect(groups.map((g) => g.key)).toEqual(['наполеон', 'суворов']);
+
+      // Ordered so that size, and only size, decides.
+      const sized = [
+        answer({ id: 'a', answerText: 'Суворов' }),
+        answer({ id: 'b', answerText: 'Наполеон' }),
+        answer({ id: 'c', answerText: 'наполеон' }),
+      ];
+      expect(groupAnswers(sized).map((g) => g.key)).toEqual(['наполеон', 'суворов']);
+      expect(groupAnswers(sized, [], { stableOrder: true }).map((g) => g.key)).toEqual([
+        'суворов',
+        'наполеон',
+      ]);
+    });
+
+    it('still sinks what has been settled, so repeated presses walk down', () => {
+      // The part that must NOT be frozen: a group the host has just ruled on
+      // has to get out of the way of the next one.
+      const groups = groupAnswers(
+        [
+          answer({ id: 'a', answerText: 'Суворов', judged: true, decision: 'REJECTED' }),
+          answer({ id: 'b', answerText: 'Наполеон' }),
+        ],
+        [],
+        { stableOrder: true },
+      );
+      expect(groups.map((g) => g.key)).toEqual(['наполеон', 'суворов']);
+    });
+
+    it('still keeps the players who said nothing last', () => {
+      const groups = groupAnswers(
+        [
+          answer({ id: 'a', answerText: '' }),
+          answer({ id: 'b', answerText: 'Наполеон' }),
+        ],
+        [],
+        { stableOrder: true },
+      );
+      expect(groups.map((g) => g.isEmpty)).toEqual([false, true]);
+    });
+  });
 });
 
 describe('judgingLoad', () => {

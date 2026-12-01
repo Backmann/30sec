@@ -513,7 +513,12 @@ export class TournamentsService {
       answerGroups = groupAnswers(
         currentAnswers,
         await this.variants.referencesFor(currentTQ.questionId),
-        { autoReasonCode: EXACT_MATCH_REASON },
+        {
+          autoReasonCode: EXACT_MATCH_REASON,
+          // Same rule as the pushed view: frozen order while the question is
+          // open, so the host's eye and the judging shortcut agree.
+          stableOrder: phase === 'reading' || phase === 'answering',
+        },
       );
       judging = judgingLoad(answerGroups);
     }

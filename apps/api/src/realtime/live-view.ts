@@ -273,7 +273,12 @@ export function buildLiveView(raw: LiveViewRaw, audience: LiveViewAudience): Liv
 
   if (isHost) {
     view.answers = raw.answers;
-    view.answerGroups = groupAnswers(raw.answers, raw.references);
+    // While the question is open the order is frozen: answers are still
+    // arriving, and a list that rearranges itself under the host's fingers
+    // turns the judging shortcut into a hazard. See groupAnswers.
+    view.answerGroups = groupAnswers(raw.answers, raw.references, {
+      stableOrder: phase === 'reading' || phase === 'answering',
+    });
     view.judging = judgingLoad(view.answerGroups);
   }
 
