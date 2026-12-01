@@ -22,6 +22,13 @@ import { JudgementsController } from '../judgements/judgements.controller';
  * judge must not have cannot be handed over by editing a component. Adding a
  * role here is a deliberate act with a diff; forgetting to is caught.
  *
+ * What this file does NOT prove, learned the hard way on 01.12.2026: a
+ * decorator is the label on the door, not the lock. The service behind
+ * getLiveState held a second, hand-written copy of the same rule and refused
+ * a judge with "Not found" while every expectation here passed. The lock is
+ * covered by live-state.int-spec.ts, which calls the service as each role.
+ * Read the two together; neither is sufficient alone.
+ *
  * The rule behind the table: a judge may SEE the match and RULE on answers.
  * Everything that moves the match forward — starting it, launching the next
  * question, extending the reading, finishing it, deleting it — belongs to the

@@ -8,7 +8,7 @@ import { UpdateTournamentDto } from './dto/update-tournament.dto';
 import { PlayerStatsService } from '../player-stats/player-stats.service';
 
 import { QUESTIONS_PER_TOURNAMENT, derivePhase } from '../common/game-rules';
-import { mayRevealCorrectAnswer } from '../common/answer-disclosure';
+import { mayRevealCorrectAnswer, maySeeAnswers } from '../common/answer-disclosure';
 import { EXACT_MATCH_REASON } from '../common/answer-matching';
 import { groupAnswers, judgingLoad } from '../common/answer-grouping';
 import { AnswerVariantsService } from '../answer-variants/answer-variants.service';
@@ -431,13 +431,18 @@ export class TournamentsService {
 
   // ─── Live broadcast state for admin's live observation page ─────
   async getLiveState(tournamentId: string, userId: string) {
-    // Verify admin role
+    // The permission is on the endpoint (@Roles) — this is the second lock,
+    // and it must be the SAME lock. It used to be a hand-written copy listing
+    // ADMIN and SUPERADMIN, so when JUDGE was added to the decorator on
+    // 30.11.2026 a judge reached the handler and was turned away here with
+    // "Not found": the role was open, the door was not, and the error blamed
+    // a missing tournament. Asking maySeeAnswers keeps the question in one
+    // place — the same list that decides who may see an answer at all.
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { role: true },
     });
-    const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
-    if (!isAdmin) throw new NotFoundException('Not found');
+    if (!maySeeAnswers(user?.role)) throw new NotFoundException('Not found');
 
     const tournament = await this.prisma.tournament.findUnique({
       where: { id: tournamentId },
