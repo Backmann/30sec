@@ -163,6 +163,47 @@ export class TournamentsService {
     return u;
   }
 
+  /**
+   * Ends a tournament that has nobody left to play it.
+   *
+   * Found by the first full rehearsal on the live server, 01.12.2026. By the
+   * nineteenth question every one of the eight players had finished — won or
+   * lost — and the tournament went on regardless: the host could launch
+   * question after question into an empty room, and each one honestly sat out
+   * its full thirty seconds. The match ended only because something pressed
+   * "finish".
+   *
+   * FINISHED was set in exactly one place, the host's own button, so a
+   * tournament nobody ends stays live for good. A host who closes the laptop
+   * after the last player is out leaves it running on the site.
+   *
+   * Deliberately NOT a reason to finish: a tournament with no participants at
+   * all. That one is waiting for people to arrive, not one everybody has left.
+   *
+   * Returns whether it actually finished, so the caller can say so.
+   */
+  async finishIfNobodyLeft(id: string): Promise<boolean> {
+    const t = await this.prisma.tournament.findUnique({
+      where: { id },
+      select: { status: true },
+    });
+    if (t?.status !== 'LIVE') return false;
+
+    const [total, active] = await Promise.all([
+      this.prisma.tournamentParticipant.count({ where: { tournamentId: id } }),
+      this.prisma.tournamentParticipant.count({
+        where: { tournamentId: id, matchStatus: { in: ['PLAYING', 'APPROVED'] } },
+      }),
+    ]);
+    if (total === 0 || active > 0) return false;
+
+    // The same finish the host's button calls, not a second version of it:
+    // the unused questions go back to the library, the players are told, and
+    // every screen hears about it.
+    await this.finish(id);
+    return true;
+  }
+
   async remove(id: string) {
     const t = await this.prisma.tournament.findUnique({ where: { id } });
     if (!t) throw new NotFoundException('Не найден');
@@ -285,6 +326,14 @@ export class TournamentsService {
     const t = await this.prisma.tournament.findUnique({ where: { id: tournamentId } });
     if (!t) throw new NotFoundException('Не найден');
     if (t.status !== 'LIVE') throw new BadRequestException('Турнир не активен');
+
+    // Nobody left to play it: end the tournament instead of asking a question
+    // of an empty room. The rehearsal did exactly that five times in a row,
+    // fifty seconds each, and the only thing that stopped it was the end of
+    // the question pool.
+    if (await this.finishIfNobodyLeft(tournamentId)) {
+      throw new BadRequestException('Все игроки закончили — турнир завершён.');
+    }
 
     // A question that is still open must not be launched over.
     //

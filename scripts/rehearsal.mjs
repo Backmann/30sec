@@ -321,6 +321,10 @@ async function playMatch(host, bots) {
         .filter((p) => p.matchStatus === 'PLAYING' || p.matchStatus === 'APPROVED')
         .map((p) => p.userId),
     );
+    if (stillPlaying.size === 0) {
+      note(`вопрос ${n}: играть не с кем — все участники закончили, а турнир всё ещё идёт`);
+      break;
+    }
 
     // A mix on purpose: some exact (accepted without a person), some wrong
     // (a real decision), and one silence (settled by the clock). Правильность
@@ -375,7 +379,10 @@ async function playMatch(host, bots) {
     // called the second case a fault, which is the script misreading the
     // rules rather than the application breaking them — and then it launched
     // the next question over the open one and was rightly refused.
-    const everybodyAnswered = answered === stillPlaying.size;
+    // Пустая правда — не правда. При нуле игроков «все ответили» истинно и
+    // бессмысленно: именно так первый прогон выдал пять находок подряд на
+    // вопросах, которые некому было играть.
+    const everybodyAnswered = stillPlaying.size > 0 && answered === stillPlaying.size;
     const judgedAt = Date.now();
     let closedAt = null;
     const deadline = Date.now() + 90_000;

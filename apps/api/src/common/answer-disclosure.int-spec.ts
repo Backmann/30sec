@@ -51,9 +51,15 @@ describe('a running question keeps its answer (integration)', () => {
     adminOnlyJudgement: jest.fn(),
     startQuestion: jest.fn(),
     extendReading: jest.fn(),
+    // Турнир может закончиться сам внутри решения судьи.
+    tournamentFinished: jest.fn(),
+    broadcastTournamentListUpdate: jest.fn(),
   };
   const notifications = { create: jest.fn() };
-  const queue = { addEmail: jest.fn(), scheduleTournamentReminder: jest.fn() };
+  // queueEmail среди заглушек, потому что завершение турнира рассылает письма:
+  // с 01.12.2026 турнир может закончиться сам, когда играть стало некому, и
+  // это происходит прямо из решения судьи.
+  const queue = { addEmail: jest.fn(), scheduleTournamentReminder: jest.fn(), queueEmail: jest.fn() };
 
   const tournaments = () =>
     new TournamentsService(
@@ -69,6 +75,8 @@ describe('a running question keeps its answer (integration)', () => {
     new JudgementsService(
       prisma as any,
       realtime as any,
+      // Настоящий: он заканчивает турнир, когда играть стало некому.
+      new TournamentsService(prisma as any, realtime as any, notifications as any, queue as any, new PlayerStatsService(prisma as any), new AnswerVariantsService(prisma as any)),
       notifications as any,
       queue as any,
       new AchievementsService(prisma as any),
