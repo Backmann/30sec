@@ -1,0 +1,47 @@
+#!/bin/sh
+#
+# Отказывает в коммите туда, где его быть не должно.
+#
+# Поставлен после двух одинаковых промахов 30.11–01.12.2026: коммит уходил на
+# main, а потом на ветку, которая была уже слита, — и в обоих случаях это
+# замечалось после, когда приходилось переносить работу и возвращать ветки на
+# место. Замок дешевле собранности.
+#
+# Включить в свежем клоне:
+#   git config core.hooksPath .githooks
+
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+
+if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  echo "pre-commit: коммит на $branch запрещён."
+  echo "            создайте ветку:  git checkout -b <имя>"
+  exit 1
+fi
+
+# Ветка отстала от origin/main — обычно это значит, что она уже слита и работа
+# продолжается не там. Ровно совпадающая с origin/main ветка (только что
+# созданная) проходит.
+if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
+  head=$(git rev-parse HEAD 2>/dev/null)
+  base=$(git rev-parse origin/main 2>/dev/null)
+  if [ "$head" != "$base" ] && git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+    echo "pre-commit: ветка '$branch' отстала от origin/main — возможно, уже слита."
+    echo "            обновите:        git fetch origin main && git rebase origin/main"
+    echo "            или начните новую: git checkout -b <имя> origin/main"
+    exit 1
+  fi
+fi
+
+# Артефакты сборки в истории: шумят в каждом diff и однажды уже уехали в коммит.
+# --diff-filter=d: удаление артефакта из индекса — это как раз то, что нужно
+# поощрять, а первая версия этого хука отказала в собственном коммите, которым
+# файл убирали из репозитория.
+staged_junk=$(git diff --cached --name-only --diff-filter=d | grep -E '(^|/)tsconfig\.tsbuildinfo$' || true)
+if [ -n "$staged_junk" ]; then
+  echo "pre-commit: в коммит попал артефакт сборки:"
+  echo "$staged_junk" | sed 's/^/            /'
+  echo "            уберите:  git restore --staged $staged_junk"
+  exit 1
+fi
+
+exit 0
