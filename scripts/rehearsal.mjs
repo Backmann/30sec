@@ -169,15 +169,39 @@ async function cleanUp() {
     // Only the scaffolding questions, and only the ones this tournament was
     // filled with: 'TEST' marks them, and four of them once ended up in the
     // real bank with no way to tell them apart.
+    //
+    // Counted out loud. The first version did this silently, and when it
+    // removed one question out of twenty-three nobody could tell whether the
+    // loop had run, whether the condition was wrong, or whether the delete
+    // had been refused — so the next run said nothing useful either.
+    let removed = 0;
+    const refused = [];
     for (const { questionId } of tqs) {
       const q = await prisma.question.findUnique({
         where: { id: questionId },
         select: { theme: true, tournaments: { select: { id: true } } },
       });
-      if (q?.theme === 'TEST' && q.tournaments.length === 0) {
+      if (!q) continue;
+      if (q.theme !== 'TEST') {
+        refused.push(`${questionId.slice(0, 8)}: тема «${q.theme}», не служебный`);
+        continue;
+      }
+      if (q.tournaments.length) {
+        refused.push(`${questionId.slice(0, 8)}: ещё в ${q.tournaments.length} турнире(ах)`);
+        continue;
+      }
+      try {
         await prisma.questionLocalization.deleteMany({ where: { questionId } });
         await prisma.question.delete({ where: { id: questionId } });
+        removed++;
+      } catch (e) {
+        refused.push(`${questionId.slice(0, 8)}: ${e.message.split('\n').pop().slice(0, 100)}`);
       }
+    }
+    say(`служебных вопросов удалено ${removed} из ${tqs.length}`);
+    if (refused.length) {
+      note(`не удалось удалить ${refused.length} служебных вопросов`);
+      refused.slice(0, 5).forEach((r) => say(`   ${r}`));
     }
   }
 
@@ -200,8 +224,15 @@ async function cleanUp() {
   const leftUsers = await prisma.user.count({
     where: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
   });
+  // Только то, что создала репетиция. Прежняя версия считала и чужой мусор:
+  // на боевом уже лежало 14 бесхозных служебных вопросов от прошлых проверок,
+  // и пробный ход объявил их своей недоработкой.
   const leftQuestions = await prisma.question.count({
-    where: { theme: 'TEST', tournaments: { none: {} } },
+    where: {
+      theme: 'TEST',
+      tournaments: { none: {} },
+      creator: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
+    },
   });
   say(
     `после уборки осталось: турниров ${leftTournaments}, ботов ${leftUsers}, ` +
@@ -267,7 +298,7 @@ async function playMatch(host, bots) {
     let state = await call(`/tournaments/${id}/live-state`, { token: host.token });
     const launched = Date.now();
     while (state.phase === 'reading') {
-      await sleep(400);
+      await sleep(1000);
       state = await call(`/tournaments/${id}/live-state`, { token: host.token });
     }
     const readingTook = Date.now() - launched;
@@ -297,7 +328,10 @@ async function playMatch(host, bots) {
     // двенадцатому вопросу и матч кончился бы, не начавшись.
     let answered = 0;
     for (const [i, bot] of bots.entries()) {
-      if (i === bots.length - 1) continue; // последний молчит
+      // Молчит не всегда один и тот же: если молчащий есть в каждом вопросе,
+      // досрочное закрытие не сработает ни разу и останется непроверенным.
+      // Каждый четвёртый вопрос играется полным составом.
+      if (n % 4 !== 0 && i === bots.length - 1) continue;
       if (!stillPlaying.has(bot.id)) continue;
       const text = (i + n) % 3 === 0 ? String(correct ?? `ответ-${n}`) : `неверно-${n}-${i}`;
       try {
@@ -332,25 +366,61 @@ async function playMatch(host, bots) {
       decisions++;
     }
 
-    // The question should now be over without waiting for the clock: every
-    // active player is either judged or silent.
-    state = await call(`/tournaments/${id}/live-state`, { token: host.token });
-    const closedEarly = state.phase !== 'answering';
-    if (!closedEarly) {
-      note(`вопрос ${n}: после всех решений фаза всё ещё «ответы» — вопрос не закрылся сам`);
+    // Waiting for the question to end, and remembering HOW it ended.
+    //
+    // There are two honest endings. If every active player answered and every
+    // answer was judged, the question shuts itself at once. If anybody stayed
+    // silent it cannot: they may still be typing, and the clock is the only
+    // thing that can decide they are not. The first version of this script
+    // called the second case a fault, which is the script misreading the
+    // rules rather than the application breaking them — and then it launched
+    // the next question over the open one and was rightly refused.
+    const everybodyAnswered = answered === stillPlaying.size;
+    const judgedAt = Date.now();
+    let closedAt = null;
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      state = await call(`/tournaments/${id}/live-state`, { token: host.token });
+      if (state.phase !== 'reading' && state.phase !== 'answering') {
+        closedAt = Date.now();
+        break;
+      }
+      await sleep(1000);
+    }
+    if (!closedAt) {
+      note(`вопрос ${n}: не закрылся за 90 с после решений — дальше играть нечем`);
+      perQuestion.push({ n, readingMs: readingTook, totalMs: Date.now() - qStart, answered, decisions, closedEarly: false, everybodyAnswered });
+      break;
+    }
+
+    // "Closed early" means it did not wait for the clock. Only worth a
+    // finding when everybody HAD answered and been judged: then the question
+    // had no reason left to stay open.
+    const waitedAfterJudging = closedAt - judgedAt;
+    const closedEarly = waitedAfterJudging < 2000;
+    if (everybodyAnswered && !closedEarly) {
+      note(
+        `вопрос ${n}: все ответили и все судимы, но вопрос висел ещё ` +
+          `${(waitedAfterJudging / 1000).toFixed(1)} с вместо того, чтобы закрыться`,
+      );
     }
 
     perQuestion.push({
       n,
       readingMs: readingTook,
       totalMs: Date.now() - qStart,
+      waitedAfterJudging,
       answered,
       decisions,
       closedEarly,
+      everybodyAnswered,
     });
     say(
-      `вопрос ${n}/${QUESTIONS}: ответов ${answered}, решений ${decisions}, ` +
-        `${((Date.now() - qStart) / 1000).toFixed(1)}с${closedEarly ? '' : ' (не закрылся сам)'}`,
+      `вопрос ${n}/${QUESTIONS}: ответов ${answered}/${stillPlaying.size}, решений ${decisions}, ` +
+        `${((Date.now() - qStart) / 1000).toFixed(1)}с, ` +
+        (closedEarly
+          ? 'закрылся сразу'
+          : `ждал часы ещё ${(waitedAfterJudging / 1000).toFixed(1)}с`),
     );
   }
 
@@ -370,7 +440,7 @@ async function playMatch(host, bots) {
 async function checkInvariants(tournamentId, perQuestion, finishedItself) {
   const t = await prisma.tournament.findUnique({
     where: { id: tournamentId },
-    select: { status: true, endedAt: true },
+    select: { status: true, endAt: true },
   });
   if (t?.status !== 'FINISHED') note(`турнир закончился со статусом ${t?.status}`);
 
@@ -401,8 +471,13 @@ async function checkInvariants(tournamentId, perQuestion, finishedItself) {
     note(`матч оборвался на ${perQuestion.length} вопросе, никто не доиграл`);
   }
 
-  const notClosed = perQuestion.filter((q) => !q.closedEarly).length;
-  if (notClosed) note(`${notClosed} вопросов не закрылись сами после всех решений`);
+  const shouldHaveClosed = perQuestion.filter((q) => q.everybodyAnswered && !q.closedEarly);
+  if (shouldHaveClosed.length) {
+    note(
+      `${shouldHaveClosed.length} вопросов не закрылись, хотя все ответили и все судимы: ` +
+        shouldHaveClosed.map((q) => q.n).join(', '),
+    );
+  }
 
   // The number the whole match rests on: a player's score is the count of
   // their accepted answers.
@@ -441,9 +516,17 @@ function report(perQuestion) {
   console.log(`самый долгий:     вопрос ${longest.n}, ${(longest.totalMs / 1000).toFixed(1)} с`);
   console.log(`чтение в среднем: ${(reading / 1000).toFixed(1)} с`);
   console.log(`решений за матч:  ${perQuestion.reduce((s, q) => s + q.decisions, 0)}`);
+  const full = perQuestion.filter((q) => q.everybodyAnswered);
   console.log(
-    `закрылись сами:   ${perQuestion.filter((q) => q.closedEarly).length} из ${perQuestion.length}`,
+    `полным составом:  ${full.length}, из них закрылись сразу ${full.filter((q) => q.closedEarly).length}`,
   );
+  const waited = perQuestion.filter((q) => !q.closedEarly);
+  if (waited.length) {
+    const avg = waited.reduce((s, q) => s + (q.waitedAfterJudging ?? 0), 0) / waited.length / 1000;
+    console.log(
+      `с молчащим:       ${waited.length}, ожидание часов в среднем ${avg.toFixed(1)} с`,
+    );
+  }
   console.log('──────────────────────────────────');
   if (findings.length) {
     console.log(`\nНАЙДЕНО (${findings.length}):`);
