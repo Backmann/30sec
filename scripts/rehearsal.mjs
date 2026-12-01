@@ -205,6 +205,34 @@ async function cleanUp() {
     }
   }
 
+  // Второй проход по вопросам — по создателю, а не по связи с турниром.
+  //
+  // Первого прохода не хватает с 01.12.2026, и ровно из-за новой правки:
+  // завершение турнира возвращает неиспользованные вопросы в библиотеку, то
+  // есть удаляет их строки в tournament_questions. Когда турнир закончился
+  // сам на девятнадцатом вопросе, пять незаданных вопросов потеряли связь с
+  // ним раньше, чем уборка о них узнала, — и остались в банке, а вместе с
+  // ними остался неудаляемым бот-ведущий, на котором они висят.
+  //
+  // Поиск по создателю этого не боится: кто создал, тот и уберёт.
+  const strays = await prisma.question.findMany({
+    where: {
+      theme: 'TEST',
+      tournaments: { none: {} },
+      creator: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
+    },
+    select: { id: true },
+  });
+  for (const { id } of strays) {
+    try {
+      await prisma.questionLocalization.deleteMany({ where: { questionId: id } });
+      await prisma.question.delete({ where: { id } });
+    } catch (e) {
+      note(`осиротевший вопрос ${id.slice(0, 8)} не удаляется: ${e.message.split('\n').pop().slice(0, 100)}`);
+    }
+  }
+  if (strays.length) say(`осиротевших служебных вопросов убрано: ${strays.length}`);
+
   const bots = await prisma.user.findMany({
     where: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
     select: { id: true },
@@ -285,7 +313,18 @@ async function playMatch(host, bots) {
         select: { status: true },
       });
       if (t?.status === 'FINISHED') {
-        say(`турнир закончился сам на вопросе ${n}: кто-то набрал ${MAX_SCORE}`);
+        // Почему именно — не выдумываем: либо кто-то набрал 12, либо играть
+        // стало некому. Запрос скажет точно.
+        const left = await prisma.tournamentParticipant.count({
+          where: { tournamentId: id, matchStatus: { in: ['PLAYING', 'APPROVED'] } },
+        });
+        const winner = await prisma.tournamentParticipant.count({
+          where: { tournamentId: id, matchStatus: 'WON' },
+        });
+        say(
+          `турнир закончился сам на вопросе ${n}: ` +
+            `играющих не осталось (${left}), победителей ${winner}`,
+        );
         finishedItself = true;
         break;
       }
