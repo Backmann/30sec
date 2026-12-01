@@ -1,0 +1,494 @@
+/**
+ * Plays a whole 23-question match against the live server, then removes every
+ * trace of itself.
+ *
+ * Why this exists: the full match has only ever been played in CI, against a
+ * throwaway database, with timings shortened to make a test bearable. On the
+ * real server the first complete run of twenty-three questions would have
+ * happened in front of an audience. Anything that only shows up at length —
+ * a timer that drifts, memory that grows, a question that will not launch,
+ * a score that stops agreeing with the rulings — would have shown up then.
+ *
+ * It runs INSIDE the API container, because the application's own Prisma
+ * client, its database URL and its JWT secret are all there, and because the
+ * API answers on 127.0.0.1:3000 from inside. Nothing is printed that is not
+ * safe to paste into a chat: no secrets, no tokens.
+ *
+ * Everything it touches is marked and deleted afterwards, in try/finally, so
+ * a crash halfway through still cleans up:
+ *   - users with e-mails at @rehearsal.invalid
+ *   - one tournament whose title starts with REHEARSAL_PREFIX
+ *   - the questions that tournament was filled with (theme 'TEST')
+ *
+ * Install and run on the server:
+ *
+ *   docker cp scripts/rehearsal.mjs 30sec-api:/app/rehearsal.mjs
+ *   docker compose exec -T api node /app/rehearsal.mjs --yes
+ *
+ * Copied to /app rather than /tmp on purpose: Node resolves @prisma/client by
+ * walking up from the script, and from /tmp it never reaches /app/node_modules.
+ * The browser seeder learned this the hard way.
+ *
+ * Flags:
+ *   --yes        actually play. Without it the script only rehearses its own
+ *                setup and teardown and plays nothing.
+ *   --players=N  how many bots (default 8)
+ *   --questions=N  how many questions to play (default 23, the real pool)
+ */
+
+import { PrismaClient } from '@prisma/client';
+import jwt from 'jsonwebtoken';
+
+const API = process.env.REHEARSAL_API ?? 'http://127.0.0.1:3000/api';
+const REHEARSAL_PREFIX = 'РЕПЕТИЦИЯ — не турнир';
+const EMAIL_DOMAIN = 'rehearsal.invalid';
+
+const arg = (name, fallback) => {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : fallback;
+};
+const FLAG_YES = process.argv.includes('--yes');
+const PLAYERS = Number(arg('players', 8));
+const QUESTIONS = Number(arg('questions', 23));
+
+/** Турнир идёт до этого счёта, а не до конца пула вопросов. */
+const MAX_SCORE = 12;
+
+const prisma = new PrismaClient();
+const started = Date.now();
+const since = () => `${((Date.now() - started) / 1000).toFixed(1)}с`;
+const say = (...parts) => console.log(`[${since()}]`, ...parts);
+
+/** Problems worth a person's attention. Collected, not thrown: the match
+ *  should finish so the report covers all of it. */
+const findings = [];
+const note = (what) => {
+  findings.push(what);
+  say('⚠️ ', what);
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function call(path, { method = 'GET', token, body } = {}) {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = text;
+  }
+  if (!res.ok) {
+    const err = new Error(`${method} ${path} → ${res.status}: ${text.slice(0, 300)}`);
+    err.status = res.status;
+    throw err;
+  }
+  return parsed;
+}
+
+function tokenFor(user, secret) {
+  return jwt.sign({ sub: user.id, email: user.email, role: user.role }, secret, {
+    expiresIn: '2h',
+  });
+}
+
+async function makeUser(nickname, role, secret) {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const user = await prisma.user.create({
+    data: {
+      email: `${nickname}-${stamp}@${EMAIL_DOMAIN}`,
+      passwordHash: 'not-a-usable-hash',
+      role,
+      emailVerifiedAt: new Date(),
+      profile: { create: { nickname, language: 'ru' } },
+      playerStats: { create: {} },
+    },
+  });
+  return { ...user, nickname, token: tokenFor(user, secret) };
+}
+
+/**
+ * Refuses to start when a real match might be running.
+ *
+ * A rehearsal that interrupts a tournament is worse than no rehearsal, and
+ * "nobody is playing right now" is not something to assume at 14:00 on a
+ * Tuesday.
+ */
+async function refuseIfBusy() {
+  const live = await prisma.tournament.findMany({
+    where: { status: 'LIVE' },
+    select: { id: true, title: true },
+  });
+  const real = live.filter((t) => !t.title.startsWith(REHEARSAL_PREFIX));
+  if (real.length) {
+    throw new Error(
+      `идёт настоящий турнир (${real.map((t) => t.title).join(', ')}) — репетиция отменена`,
+    );
+  }
+}
+
+/** Removes everything this script could have created, in an order the
+ *  foreign keys accept, and reports what was left behind. */
+async function cleanUp() {
+  say('убираю за собой');
+
+  const tournaments = await prisma.tournament.findMany({
+    where: { title: { startsWith: REHEARSAL_PREFIX } },
+    select: { id: true },
+  });
+  const ids = tournaments.map((t) => t.id);
+
+  for (const tournamentId of ids) {
+    // Judgements hang off answers and go with them; answers must go before
+    // the participants and the questions they point at.
+    const answers = await prisma.answer.findMany({
+      where: { tournamentId },
+      select: { id: true },
+    });
+    if (answers.length) {
+      await prisma.judgement.deleteMany({
+        where: { answerId: { in: answers.map((a) => a.id) } },
+      });
+      await prisma.answer.deleteMany({ where: { tournamentId } });
+    }
+    const tqs = await prisma.tournamentQuestion.findMany({
+      where: { tournamentId },
+      select: { questionId: true },
+    });
+    await prisma.tournamentParticipant.deleteMany({ where: { tournamentId } });
+    await prisma.tournamentQuestion.deleteMany({ where: { tournamentId } });
+    await prisma.tournament.delete({ where: { id: tournamentId } });
+
+    // Only the scaffolding questions, and only the ones this tournament was
+    // filled with: 'TEST' marks them, and four of them once ended up in the
+    // real bank with no way to tell them apart.
+    for (const { questionId } of tqs) {
+      const q = await prisma.question.findUnique({
+        where: { id: questionId },
+        select: { theme: true, tournaments: { select: { id: true } } },
+      });
+      if (q?.theme === 'TEST' && q.tournaments.length === 0) {
+        await prisma.questionLocalization.deleteMany({ where: { questionId } });
+        await prisma.question.delete({ where: { id: questionId } });
+      }
+    }
+  }
+
+  const bots = await prisma.user.findMany({
+    where: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
+    select: { id: true },
+  });
+  for (const { id } of bots) {
+    await prisma.playerStat.deleteMany({ where: { userId: id } });
+    await prisma.profile.deleteMany({ where: { userId: id } });
+    await prisma.user.delete({ where: { id } }).catch((e) => {
+      note(`не удалось удалить бота ${id}: ${e.message.slice(0, 120)}`);
+    });
+  }
+
+  // Say plainly whether the place is clean, rather than assuming it.
+  const leftTournaments = await prisma.tournament.count({
+    where: { title: { startsWith: REHEARSAL_PREFIX } },
+  });
+  const leftUsers = await prisma.user.count({
+    where: { email: { endsWith: `@${EMAIL_DOMAIN}` } },
+  });
+  const leftQuestions = await prisma.question.count({
+    where: { theme: 'TEST', tournaments: { none: {} } },
+  });
+  say(
+    `после уборки осталось: турниров ${leftTournaments}, ботов ${leftUsers}, ` +
+      `бесхозных тестовых вопросов ${leftQuestions}`,
+  );
+  if (leftTournaments || leftUsers || leftQuestions) {
+    note('уборка неполная — посмотрите числа выше');
+  }
+}
+
+async function playMatch(host, bots) {
+  const created = await call('/tournaments', {
+    method: 'POST',
+    token: host.token,
+    body: {
+      title: `${REHEARSAL_PREFIX} ${new Date().toISOString().slice(11, 16)}`,
+      type: 'WEEKLY',
+      startAt: new Date().toISOString(),
+    },
+  });
+  const id = created.id;
+  say(`турнир создан: ${id}`);
+
+  await call(`/tournaments/${id}/fill-test-questions`, { method: 'POST', token: host.token });
+  const filled = await prisma.tournamentQuestion.count({ where: { tournamentId: id } });
+  say(`вопросов в турнире: ${filled}`);
+  if (filled < QUESTIONS) note(`вопросов меньше, чем нужно: ${filled} из ${QUESTIONS}`);
+
+  for (const bot of bots) {
+    await prisma.tournamentParticipant.create({
+      data: { userId: bot.id, tournamentId: id, matchStatus: 'APPROVED' },
+    });
+  }
+
+  await call(`/tournaments/${id}/start`, { method: 'POST', token: host.token });
+  say(`турнир запущен, игроков ${bots.length}`);
+
+  const perQuestion = [];
+  let finishedItself = false;
+
+  for (let n = 1; n <= QUESTIONS; n++) {
+    const qStart = Date.now();
+    try {
+      await call(`/tournaments/${id}/launch-question`, { method: 'POST', token: host.token });
+    } catch (e) {
+      // Турнир мог закончиться сам: кто-то набрал 12 очков. Это норма, а не
+      // поломка, и путать одно с другим — значит гнаться за призраком.
+      const t = await prisma.tournament.findUnique({
+        where: { id },
+        select: { status: true },
+      });
+      if (t?.status === 'FINISHED') {
+        say(`турнир закончился сам на вопросе ${n}: кто-то набрал ${MAX_SCORE}`);
+        finishedItself = true;
+        break;
+      }
+      note(`вопрос ${n}: запуск отказан — ${e.message.slice(0, 160)}`);
+      break;
+    }
+
+    // Wait out the reading phase by asking the server, not by guessing its
+    // length: READING_MS lives in the server's own environment.
+    let state = await call(`/tournaments/${id}/live-state`, { token: host.token });
+    const launched = Date.now();
+    while (state.phase === 'reading') {
+      await sleep(400);
+      state = await call(`/tournaments/${id}/live-state`, { token: host.token });
+    }
+    const readingTook = Date.now() - launched;
+
+    // Имена полей — из getLiveState, а не по памяти: questionId и
+    // localizations[].correctAnswer.
+    const questionId = state.currentQuestion?.questionId;
+    const ru = state.currentQuestion?.localizations?.find((l) => l.language === 'ru');
+    const correct = (ru ?? state.currentQuestion?.localizations?.[0])?.correctAnswer;
+    if (!questionId) {
+      note(`вопрос ${n}: живое состояние не называет вопрос — играть нечем`);
+      break;
+    }
+
+    // Отвечают только те, кто ещё играет. Турнир идёт до 12 очков, а не до
+    // конца пула, поэтому игроки выбывают по ходу, и ответ от выбывшего —
+    // не находка, а непонимание правил.
+    const stillPlaying = new Set(
+      (state.participants ?? [])
+        .filter((p) => p.matchStatus === 'PLAYING' || p.matchStatus === 'APPROVED')
+        .map((p) => p.userId),
+    );
+
+    // A mix on purpose: some exact (accepted without a person), some wrong
+    // (a real decision), and one silence (settled by the clock). Правильность
+    // размазана по вопросам, иначе одни и те же четверо набрали бы 12 очков к
+    // двенадцатому вопросу и матч кончился бы, не начавшись.
+    let answered = 0;
+    for (const [i, bot] of bots.entries()) {
+      if (i === bots.length - 1) continue; // последний молчит
+      if (!stillPlaying.has(bot.id)) continue;
+      const text = (i + n) % 3 === 0 ? String(correct ?? `ответ-${n}`) : `неверно-${n}-${i}`;
+      try {
+        await call('/answers/submit', {
+          method: 'POST',
+          token: bot.token,
+          body: { tournamentId: id, questionId, answerText: text.slice(0, 50) },
+        });
+        answered++;
+      } catch (e) {
+        note(`вопрос ${n}: ответ игрока ${bot.nickname} не принят — ${e.message.slice(0, 140)}`);
+      }
+    }
+
+    // Judge everything still pending, the way the host does: by group.
+    let decisions = 0;
+    for (let guard = 0; guard < 20; guard++) {
+      state = await call(`/tournaments/${id}/live-state`, { token: host.token });
+      const pending = (state.answerGroups ?? []).filter(
+        (g) => !g.isEmpty && g.pendingAnswerIds?.length,
+      );
+      if (!pending.length) break;
+      const group = pending[0];
+      await call('/judgements/group', {
+        method: 'POST',
+        token: host.token,
+        body: {
+          answerIds: group.pendingAnswerIds,
+          decision: group.matchesReference ? 'ACCEPTED' : 'REJECTED',
+        },
+      });
+      decisions++;
+    }
+
+    // The question should now be over without waiting for the clock: every
+    // active player is either judged or silent.
+    state = await call(`/tournaments/${id}/live-state`, { token: host.token });
+    const closedEarly = state.phase !== 'answering';
+    if (!closedEarly) {
+      note(`вопрос ${n}: после всех решений фаза всё ещё «ответы» — вопрос не закрылся сам`);
+    }
+
+    perQuestion.push({
+      n,
+      readingMs: readingTook,
+      totalMs: Date.now() - qStart,
+      answered,
+      decisions,
+      closedEarly,
+    });
+    say(
+      `вопрос ${n}/${QUESTIONS}: ответов ${answered}, решений ${decisions}, ` +
+        `${((Date.now() - qStart) / 1000).toFixed(1)}с${closedEarly ? '' : ' (не закрылся сам)'}`,
+    );
+  }
+
+  if (!finishedItself) {
+    await call(`/tournaments/${id}/finish`, { method: 'POST', token: host.token });
+    say('турнир завершён ведущим');
+  }
+
+  await checkInvariants(id, perQuestion, finishedItself);
+  return { id, perQuestion, finishedItself };
+}
+
+/**
+ * The questions worth asking of a finished match, asked of the database
+ * rather than of the screen.
+ */
+async function checkInvariants(tournamentId, perQuestion, finishedItself) {
+  const t = await prisma.tournament.findUnique({
+    where: { id: tournamentId },
+    select: { status: true, endedAt: true },
+  });
+  if (t?.status !== 'FINISHED') note(`турнир закончился со статусом ${t?.status}`);
+
+  const answers = await prisma.answer.findMany({
+    where: { tournamentId },
+    select: { id: true, userId: true },
+  });
+  const judgements = await prisma.judgement.findMany({
+    where: { answer: { tournamentId } },
+    select: { answerId: true, decision: true },
+  });
+
+  const judgedOnce = new Map();
+  for (const j of judgements) judgedOnce.set(j.answerId, (judgedOnce.get(j.answerId) ?? 0) + 1);
+  const twice = [...judgedOnce.entries()].filter(([, count]) => count > 1);
+  if (twice.length) note(`${twice.length} ответов получили больше одного решения`);
+
+  const unjudged = answers.filter((a) => !judgedOnce.has(a.id));
+  if (unjudged.length) note(`${unjudged.length} ответов остались без решения`);
+
+  // Сколько вопросов сыграно — не инвариант: матч идёт до 12 очков, и
+  // закончиться на тринадцатом вопросе для него нормально. Находка только
+  // одна: матч оборвался, никого не доведя до конца.
+  const unfinished = await prisma.tournamentParticipant.count({
+    where: { tournamentId, matchStatus: { in: ['PLAYING', 'APPROVED'] } },
+  });
+  if (!finishedItself && unfinished === 0 && perQuestion.length < QUESTIONS) {
+    note(`матч оборвался на ${perQuestion.length} вопросе, никто не доиграл`);
+  }
+
+  const notClosed = perQuestion.filter((q) => !q.closedEarly).length;
+  if (notClosed) note(`${notClosed} вопросов не закрылись сами после всех решений`);
+
+  // The number the whole match rests on: a player's score is the count of
+  // their accepted answers.
+  const accepted = new Map();
+  const byAnswer = new Map(answers.map((a) => [a.id, a.userId]));
+  for (const j of judgements) {
+    if (j.decision !== 'ACCEPTED') continue;
+    const userId = byAnswer.get(j.answerId);
+    accepted.set(userId, (accepted.get(userId) ?? 0) + 1);
+  }
+  const participants = await prisma.tournamentParticipant.findMany({
+    where: { tournamentId },
+    select: { userId: true, currentScoreUser: true },
+  });
+  for (const p of participants) {
+    const should = accepted.get(p.userId) ?? 0;
+    if (p.currentScoreUser !== should) {
+      note(
+        `счёт не сходится: у игрока ${p.userId} записано ${p.currentScoreUser}, ` +
+          `принято ответов ${should}`,
+      );
+    }
+  }
+}
+
+function report(perQuestion) {
+  if (!perQuestion.length) return;
+  const total = perQuestion.reduce((s, q) => s + q.totalMs, 0);
+  const longest = perQuestion.reduce((a, b) => (b.totalMs > a.totalMs ? b : a));
+  const reading = perQuestion.reduce((s, q) => s + q.readingMs, 0) / perQuestion.length;
+
+  console.log('\n───────── ИТОГ РЕПЕТИЦИИ ─────────');
+  console.log(`сыграно вопросов: ${perQuestion.length} из ${QUESTIONS} в пуле`);
+  console.log(`матч целиком:     ${(total / 60000).toFixed(1)} мин`);
+  console.log(`вопрос в среднем: ${(total / perQuestion.length / 1000).toFixed(1)} с`);
+  console.log(`самый долгий:     вопрос ${longest.n}, ${(longest.totalMs / 1000).toFixed(1)} с`);
+  console.log(`чтение в среднем: ${(reading / 1000).toFixed(1)} с`);
+  console.log(`решений за матч:  ${perQuestion.reduce((s, q) => s + q.decisions, 0)}`);
+  console.log(
+    `закрылись сами:   ${perQuestion.filter((q) => q.closedEarly).length} из ${perQuestion.length}`,
+  );
+  console.log('──────────────────────────────────');
+  if (findings.length) {
+    console.log(`\nНАЙДЕНО (${findings.length}):`);
+    findings.forEach((f, i) => console.log(`  ${i + 1}. ${f}`));
+  } else {
+    console.log('\nНичего не найдено: матч прошёл целиком и сошёлся.');
+  }
+}
+
+async function main() {
+  const secret = process.env.JWT_ACCESS_SECRET;
+  if (!secret) throw new Error('JWT_ACCESS_SECRET не задан — токены не примут');
+
+  await refuseIfBusy();
+
+  if (!FLAG_YES) {
+    say('ПРОБНЫЙ ХОД: матч не играется, проверяется только создание и уборка');
+    const host = await makeUser('репетиция-ведущий', 'ADMIN', secret);
+    const bots = [await makeUser('репетиция-игрок-1', 'USER', secret)];
+    say(`создано: ведущий и ${bots.length} игрок`);
+    await cleanUp();
+    say('пробный ход закончен. Для настоящей репетиции добавьте --yes');
+    return;
+  }
+
+  let perQuestion = [];
+  try {
+    const host = await makeUser('репетиция-ведущий', 'ADMIN', secret);
+    const bots = [];
+    for (let i = 1; i <= PLAYERS; i++) {
+      bots.push(await makeUser(`репетиция-игрок-${i}`, 'USER', secret));
+    }
+    say(`создано: ведущий и ${bots.length} игроков`);
+
+    ({ perQuestion } = await playMatch(host, bots));
+  } finally {
+    await cleanUp();
+  }
+
+  report(perQuestion);
+}
+
+main()
+  .catch((err) => {
+    console.error(`\nРЕПЕТИЦИЯ ПРЕРВАНА: ${err.message}`);
+    process.exitCode = 1;
+  })
+  .finally(() => prisma.$disconnect());
