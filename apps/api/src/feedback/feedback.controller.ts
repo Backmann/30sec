@@ -1,4 +1,5 @@
 import { Controller, Post, Get, Patch, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
+import { clientIp } from '../common/client-ip';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
@@ -16,10 +17,7 @@ export class FeedbackController {
   @Post()
   async create(@Body() dto: CreateFeedbackDto, @Req() req: Request) {
     const userId = (req as any).user?.sub;
-    const ip = (req.headers['cf-connecting-ip'] as string)
-      || (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()
-      || (req.headers['x-real-ip'] as string)
-      || req.ip;
+    const ip = clientIp(req) ?? undefined;
     const ua = req.headers['user-agent'] || undefined;
     return this.feedback.create(dto, { userId, ipAddress: ip, userAgent: ua });
   }

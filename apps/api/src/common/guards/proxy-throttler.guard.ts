@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
+import { clientIp } from '../client-ip';
 
 /**
  * Rate-limit tracker that survives the Cloudflare → nginx → API chain.
@@ -18,14 +19,18 @@ import { ThrottlerGuard } from '@nestjs/throttler';
  * `X-Real-IP` is set by nginx itself from $remote_addr, and $remote_addr is
  * only rewritten by the real_ip module when the connection actually comes from
  * a Cloudflare range. So it is the one value a client cannot influence.
+ *
+ * That reasoning was right and lived only here, while `tracking.service.ts`
+ * and `feedback.controller.ts` each kept their own copy doing the opposite.
+ * It now lives in `../client-ip`, which this guard calls like everyone else —
+ * so the next place that needs a client address has one to call instead of a
+ * fourth version to write. The validation it adds matters here too: an
+ * unvalidated header became the rate-limiter's key, so a client could mint a
+ * fresh key per request and spend the limit without ever reusing one.
  */
 @Injectable()
 export class ProxyThrottlerGuard extends ThrottlerGuard {
   protected async getTracker(req: Record<string, any>): Promise<string> {
-    const realIp = req.headers?.['x-real-ip'];
-    if (realIp) {
-      return Array.isArray(realIp) ? realIp[0] : String(realIp);
-    }
-    return req.ip || req.socket?.remoteAddress || 'unknown';
+    return clientIp(req) ?? 'unknown';
   }
 }
