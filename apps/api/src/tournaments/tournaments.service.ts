@@ -743,6 +743,15 @@ export class TournamentsService {
     return this.realtime.extendReading(tournamentId, seconds);
   }
 
+  /**
+   * Ends the answering window now. True when it did, false when the question
+   * was not in its answering phase — which is the only case the host can
+   * reach by mistake, and the one the screen must be able to explain.
+   */
+  closeAnsweringNow(tournamentId: string): boolean {
+    return this.realtime.closeAnsweringNow(tournamentId);
+  }
+
   /** Rich summary for admin post-match dashboard (FINISHED tournaments). Also works for LIVE/DRAFT. */
   async getAdminSummary(tournamentId: string) {
     const tournament = await this.prisma.tournament.findUnique({

@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { GameGateway } from './game.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import { GameStateStore } from './game-state.store';
-import { deriveMatchStatus, questionTimings } from '../common/game-rules';
+import { deriveMatchStatus, derivePhase, questionTimings } from '../common/game-rules';
 import { LiveViewService } from './live-view.service';
 
 @Injectable()
@@ -168,6 +168,56 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
       newReadingEnds,
       newAnsweringEnds,
     );
+    return true;
+  }
+
+  /**
+   * Ведущий закрывает вопрос, не дожидаясь часов.
+   *
+   * Четвёртая репетиция на боевом измерила цену ожидания: 297 секунд из 777,
+   * то есть 38% матча, ведущий смотрел на таймер, доигрывающий за одного
+   * человека. Пока в комнате есть молчащий, вопрос закрыть нечем — у него нет
+   * строки ответа, значит нет суждения, значит досрочное раскрытие не
+   * срабатывает, и остаются полные тридцать секунд тишины. На тринадцатом
+   * вопросе молчащий выбыл, и все последующие десять закрылись по 20.7 с
+   * вместо 50.5 — это и есть замер того, сколько стоит эта кнопка.
+   *
+   * Сделано зеркально `extendReading`, и нарочно: там переписываются те же
+   * абсолютные сроки и перезаводятся те же часы. Здесь срок ответов
+   * переносится на «сейчас», после чего `armQuestionTimers` идёт по своей
+   * собственной ветке «оба срока уже прошли» и закрывает вопрос существующим
+   * путём — `closeQuestion` плюс `autoRejectMissing`. Нового пути закрытия
+   * не появляется, гонки с тикающим интервалом нет (он снимается там же), а
+   * для правил игры это ровно то же, что «часы вышли»: у неответившего нет
+   * строки ответа, очко уходит системе — как и сегодня. Поэтому ни одно
+   * правило игры этой кнопкой не меняется.
+   *
+   * Фазу спрашиваем у `derivePhase`, а не проверяем своей рукой. 01.12.2026
+   * роль `JUDGE` открыли в декораторе, а вторая рукописная копия проверки
+   * внутри сервиса продолжала отказывать; 04.12.2026 правило о доверии к
+   * заголовку адреса было записано верно в одном файле из трёх. Здесь
+   * соблазн тот же — сравнить `Date.now()` со сроками самому, — и цена та же.
+   *
+   * В фазе чтения отказываем. Там у ведущего есть «продлить чтение», а
+   * закрытие в чтении означает вопрос, на который никто не успел ответить:
+   * это промах рукой, а не замысел.
+   */
+  closeAnsweringNow(tournamentId: string): boolean {
+    const state = this.gateway.getGameState(tournamentId);
+    if (!state) return false;
+
+    const { phase } = derivePhase(Date.now(), state);
+    if (phase !== 'answering') return false;
+
+    const questionId = this.activeTimers.get(tournamentId)?.data?.questionId ?? state.questionId;
+    if (!questionId) return false;
+
+    const now = Date.now();
+    this.gateway.setGameState(tournamentId, { ...state, answeringEndsAt: now });
+    // Экранам говорим сразу: иначе до следующего толчка они продолжают
+    // отсчитывать окно, которого уже нет.
+    this.gateway.emitPhaseChanged(tournamentId, 'answering', 0);
+    this.armQuestionTimers(tournamentId, questionId, state.readingEndsAt, now);
     return true;
   }
 

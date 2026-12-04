@@ -746,4 +746,103 @@ describe('a match, played end to end', () => {
     expect(view.body.players.every((p: any) => p.decision !== undefined)).toBe(true);
     expect(view.body.me.decision).toBe('REJECTED');
   });
+  // ─── Ведущий закрывает вопрос, не дожидаясь часов ───────────────────────
+  //
+  // Единственный тест, который может это проверить: нужен настоящий молчащий
+  // игрок, настоящие часы и настоящее раскрытие по сокету. Поставлен в самый
+  // конец набора нарочно — он играет ещё один вопрос, а счёт здесь
+  // накапливается (у 'first' к этому месту 9 своих очков, у остальных 9
+  // системе, порог 12).
+  it('closes the question the moment the host says so, with somebody still silent', async () => {
+    const revealedBefore = players.map((p) => p.watcher.all('judgements_revealed').length);
+    const startedBefore = players.map((p) => p.watcher.all('question_started').length);
+
+    const launched = await host.http.post(`/tournaments/${tournamentId}/launch-question`);
+    expect(launched.status).toBeLessThan(300);
+    await Promise.all(
+      players.map((p, i) => p.watcher.waitForCount('question_started', startedBefore[i] + 1)),
+    );
+
+    // Фаза чтения: отказ, и отказ по HTTP, а не только в юнит-тесте. Там у
+    // ведущего «продлить чтение», и закрытие означало бы вопрос, на который
+    // никто не успел ответить.
+    const tooEarly = await host.http.post(`/tournaments/${tournamentId}/close-question`);
+    expect(tooEarly.status).toBeLessThan(300);
+    expect(tooEarly.body.closed).toBe(false);
+
+    // Идентификатор вопроса берём с экрана ведущего, как остальные тесты
+    // этого набора: что именно возвращает сам запуск — я не проверял.
+    const opened = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    expect(opened.status).toBe(200);
+    const openQuestionId = opened.body.currentQuestion.questionId;
+    expect(typeof openQuestionId).toBe('string');
+
+    const { readingMs } = questionTimings();
+    await new Promise((r) => setTimeout(r, readingMs + 100));
+
+    // Все, кроме последнего. Последний молчит — и именно он держит часы: у
+    // него нет строки ответа, значит нет суждения, значит число суждений
+    // никогда не догонит число игроков и досрочное раскрытие не сработает.
+    for (const p of players.slice(0, -1)) {
+      const sent = await p.http.post('/answers/submit', {
+        tournamentId,
+        questionId: openQuestionId,
+        answerText: `догадка ${p.nickname}`,
+      });
+      expect(sent.status).toBeLessThan(300);
+    }
+
+    const state = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    expect(state.status).toBe(200);
+    expect(state.body.phase).toBe('answering');
+    for (const answer of state.body.currentAnswers) {
+      const ruled = await host.http.post('/judgements', {
+        answerId: answer.id,
+        decision: answer.userId === players[0].id ? 'ACCEPTED' : 'REJECTED',
+      });
+      expect(ruled.status).toBeLessThan(300);
+    }
+
+    // Всё судимо, и раскрытия всё равно нет: его держит молчащий. Это и есть
+    // те 30 секунд, за которыми кнопка и нужна — проверяем, что их правда
+    // нечем сократить, прежде чем сокращать.
+    await new Promise((r) => setTimeout(r, 300));
+    for (const [i, p] of players.entries()) {
+      expect(p.watcher.all('judgements_revealed')).toHaveLength(revealedBefore[i]);
+    }
+
+    // И часы при этом ещё идут — иначе мерить было бы нечего.
+    const stillTicking = await host.http.get(`/tournaments/${tournamentId}/live-state`);
+    expect(stillTicking.body.timerSeconds).toBeGreaterThanOrEqual(10);
+
+    const t0 = Date.now();
+    const closed = await host.http.post(`/tournaments/${tournamentId}/close-question`);
+    expect(closed.status).toBeLessThan(300);
+    expect(closed.body.closed).toBe(true);
+
+    await Promise.all(
+      players.map((p, i) => p.watcher.waitForCount('judgements_revealed', revealedBefore[i] + 1)),
+    );
+    const elapsed = Date.now() - t0;
+    // Замер, а не вера: раскрытие пришло вместо того, чтобы ждать остаток
+    // окна, которое только что насчитывало не меньше десяти секунд.
+    expect(elapsed).toBeLessThan(5_000);
+
+    // Молчавший получил ровно то же, что при истёкших часах, — тем же путём.
+    const silent = players[players.length - 1];
+    const row = await api.prisma.answer.findFirst({
+      where: { tournamentId, userId: silent.id },
+      orderBy: { submittedAt: 'desc' },
+      include: { judgement: true },
+    });
+    expect(row?.answerText).toBe('');
+    expect(row?.judgement?.decision).toBe('REJECTED');
+    expect(row?.judgement?.reasonCode).toBe('NO_ANSWER');
+
+    // Второе нажатие — тихий отказ, а не второе закрытие. Ведущий нажмёт ещё
+    // раз, не поверив, что сработало.
+    const again = await host.http.post(`/tournaments/${tournamentId}/close-question`);
+    expect(again.status).toBeLessThan(300);
+    expect(again.body.closed).toBe(false);
+  });
 });
