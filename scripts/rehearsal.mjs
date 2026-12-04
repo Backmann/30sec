@@ -392,11 +392,9 @@ async function playMatch(host, bots) {
     }
     const readingTook = Date.now() - launched;
 
-    // Имена полей — из getLiveState, а не по памяти: questionId и
-    // localizations[].correctAnswer.
+    // Эталон больше не читается из живого состояния: он есть в банке, а банк
+    // и есть независимая правда, с которой мы сверяем приложение.
     const questionId = state.currentQuestion?.questionId;
-    const ru = state.currentQuestion?.localizations?.find((l) => l.language === 'ru');
-    const correct = (ru ?? state.currentQuestion?.localizations?.[0])?.correctAnswer;
     if (!questionId) {
       note(`вопрос ${n}: живое состояние не называет вопрос — играть нечем`);
       break;
@@ -430,7 +428,6 @@ async function playMatch(host, bots) {
       note(`вопрос ${n}: не нахожу его в своём банке — играть нечем`);
       break;
     }
-    const expected = new Map();
     let answered = 0;
     for (const [i, bot] of bots.entries()) {
       // Молчит не всегда один и тот же: если молчащий есть в каждом вопросе,
@@ -443,7 +440,6 @@ async function playMatch(host, bots) {
       const text = right
         ? [item.a, ...item.same][(i + n) % (item.same.length + 1)]
         : item.wrong[(i + n) % item.wrong.length];
-      expected.set(bot.id, right);
       try {
         await call('/answers/submit', {
           method: 'POST',
@@ -453,7 +449,6 @@ async function playMatch(host, bots) {
         answered++;
         if (right) rightAnswers.set(bot.id, (rightAnswers.get(bot.id) ?? 0) + 1);
       } catch (e) {
-        expected.delete(bot.id);
         note(`вопрос ${n}: ответ игрока ${bot.nickname} не принят — ${e.message.slice(0, 140)}`);
       }
     }
@@ -611,8 +606,23 @@ async function checkInvariants(tournamentId, perQuestion, finishedItself) {
   }
   const participants = await prisma.tournamentParticipant.findMany({
     where: { tournamentId },
-    select: { userId: true, currentScoreUser: true },
+    select: { userId: true, currentScoreUser: true, matchStatus: true },
   });
+
+  // «Первый, кто набрал 12, забирает турнир» — но турнир при этом не
+  // останавливается, остальные доигрывают, пока не выбудут. Значит победитель
+  // теоретически может оказаться не один, и это противоречило бы правилу.
+  // Спрашиваем у данных, а не у своих представлений.
+  const winners = participants.filter((p) => p.matchStatus === 'WON');
+  if (winners.length > 1) {
+    note(
+      `победителей ${winners.length}, хотя турнир «до первого, кто набрал ${MAX_SCORE}»`,
+    );
+  }
+  const over = participants.filter((p) => p.currentScoreUser > MAX_SCORE);
+  if (over.length) {
+    note(`у ${over.length} игроков счёт больше ${MAX_SCORE} — порог не остановил начисление`);
+  }
   for (const p of participants) {
     // Независимая проверка: счёт должен сойтись с тем, сколько раз игрок
     // ответил верно ПО БАНКУ. Решения судьи следуют банку по построению, а
@@ -679,6 +689,17 @@ function report(perQuestion) {
 async function main() {
   const secret = process.env.JWT_ACCESS_SECRET;
   if (!secret) throw new Error('JWT_ACCESS_SECRET не задан — токены не примут');
+
+  // Что на самом деле настроено на сервере. Без этого измерение автоприёма
+  // было бы гаданием: при AUTO_ACCEPT_EXACT=0 он выключен целиком, и ноль в
+  // отчёте значил бы «выключено», а не «не сработало».
+  const autoAccept = process.env.AUTO_ACCEPT_EXACT;
+  say(
+    `настройки сервера: чтение ${process.env.READING_MS ?? 'по умолчанию'} мс, ` +
+      `ответы ${process.env.ANSWERING_MS ?? 'по умолчанию'} мс, ` +
+      `автоприём ${autoAccept === '0' ? 'ВЫКЛЮЧЕН' : 'включён'}` +
+      `${autoAccept === undefined ? ' (переменная не задана — значит включён)' : ''}`,
+  );
 
   await refuseIfBusy();
 
