@@ -606,22 +606,41 @@ async function checkInvariants(tournamentId, perQuestion, finishedItself) {
   }
   const participants = await prisma.tournamentParticipant.findMany({
     where: { tournamentId },
-    select: { userId: true, currentScoreUser: true, matchStatus: true },
+    select: {
+      userId: true,
+      currentScoreUser: true,
+      currentScoreSystem: true,
+      matchStatus: true,
+    },
   });
 
-  // «Первый, кто набрал 12, забирает турнир» — но турнир при этом не
-  // останавливается, остальные доигрывают, пока не выбудут. Значит победитель
-  // теоретически может оказаться не один, и это противоречило бы правилу.
-  // Спрашиваем у данных, а не у своих представлений.
-  const winners = participants.filter((p) => p.matchStatus === 'WON');
-  if (winners.length > 1) {
-    note(
-      `победителей ${winners.length}, хотя турнир «до первого, кто набрал ${MAX_SCORE}»`,
-    );
-  }
+  // Каждый играет свою партию против «системы», а не против соседа:
+  // applyJudgement даёт очко игроку за принятый ответ и системе за
+  // непринятый, а deriveMatchStatus считает это для каждого участника
+  // отдельно (apps/api/src/common/game-rules.ts, строки 73–119). Поэтому
+  // несколько победителей — замысел, а не сбой, и находкой это быть не может:
+  // я чуть не записал сюда проверку «победитель должен быть один», которая
+  // краснела бы на каждом прогоне. Печатаем расклад, судить его человеку.
+  const outcome = (s) => participants.filter((p) => p.matchStatus === s).length;
+  say(
+    `исходы: победили ${outcome('WON')}, проиграли ${outcome('LOST')}, ` +
+      `ничья ${outcome('FINISHED')}, не доиграли ${outcome('PLAYING')} из ${participants.length}`,
+  );
+
+  // А вот это настоящий инвариант: порог обязан останавливать начисление.
   const over = participants.filter((p) => p.currentScoreUser > MAX_SCORE);
   if (over.length) {
     note(`у ${over.length} игроков счёт больше ${MAX_SCORE} — порог не остановил начисление`);
+  }
+  // Зеркало того же инварианта со стороны системы: проигравший тоже обязан
+  // остановиться на пороге, иначе ему продолжают начислять проигрыши после
+  // выбывания — то есть он отвечает на вопросы, которых уже не играет.
+  const lostOver = participants.filter((p) => p.currentScoreSystem > MAX_SCORE);
+  if (lostOver.length) {
+    note(
+      `у ${lostOver.length} игроков счёт системы больше ${MAX_SCORE} — ` +
+        `начисление продолжилось после выбывания`,
+    );
   }
   for (const p of participants) {
     // Независимая проверка: счёт должен сойтись с тем, сколько раз игрок
@@ -660,10 +679,10 @@ function report(perQuestion) {
   console.log(`чтение в среднем: ${(reading / 1000).toFixed(1)} с`);
   console.log(`решений за матч:  ${handWork} руками`);
   console.log(`принято само:     ${autoWork} групп точным совпадением`);
-  const total = handWork + autoWork;
-  if (total) {
+  const decisions = handWork + autoWork;
+  if (decisions) {
     console.log(
-      `доля ручного:     ${Math.round((handWork / total) * 100)}% решений дошло до человека`,
+      `доля ручного:     ${Math.round((handWork / decisions) * 100)}% решений дошло до человека`,
     );
   }
   const full = perQuestion.filter((q) => q.everybodyAnswered);

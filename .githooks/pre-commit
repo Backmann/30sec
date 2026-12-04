@@ -44,4 +44,23 @@ if [ -n "$staged_junk" ]; then
   exit 1
 fi
 
+# Скрипты вне сборки никто не компилирует: CI их не трогает, jest их не
+# видит, типов у них нет. 04.12.2026 в scripts/rehearsal.mjs уехали два
+# `const total` в одной области видимости — файл не разбирался вовсе, и это
+# нашлось случайным `node --check` уже после мержа. Прогон, который должен был
+# проверять приложение, упал бы на первой секунде.
+staged_scripts=$(git diff --cached --name-only --diff-filter=d | grep -E '^scripts/.*\.(mjs|cjs|js)$' || true)
+if [ -n "$staged_scripts" ]; then
+  for f in $staged_scripts; do
+    [ -f "$f" ] || continue
+    if ! node --check "$f" 2>/tmp/pre-commit-node-check; then
+      echo "pre-commit: $f не разбирается:"
+      sed 's/^/            /' /tmp/pre-commit-node-check
+      rm -f /tmp/pre-commit-node-check
+      exit 1
+    fi
+  done
+  rm -f /tmp/pre-commit-node-check
+fi
+
 exit 0
