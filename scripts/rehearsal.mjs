@@ -56,6 +56,89 @@ const QUESTIONS = Number(arg('questions', 23));
 const MAX_SCORE = 12;
 
 /**
+ * Кто из игроков насколько силён — и почему это не произвол.
+ *
+ * Раньше верность задавалась одной строкой `(i + n) % 3 === 0`: каждый
+ * отвечал верно примерно в трети случаев. Арифметика правил говорит, чем это
+ * кончается, и ответ стоил всей проверки: все восемь набирают 12 очков системе
+ * раньше, чем 12 себе, то есть исход всегда `LOST 8, WON 0`. Выигрышный путь
+ * приложения — статус WON, `finishedAt` победителя, достижение за счёт 12:11,
+ * завершение по достижению порога — не проверялся **ни одним** прогоном, и я
+ * трижды называл такой прогон серьёзной проверкой.
+ *
+ * Повадки подобраны так, чтобы матч прошёл оба пути и оба их края:
+ *
+ *   игрок 1 — верно в трёх случаях из четырёх: WON примерно на 15-м вопросе;
+ *   игрок 2 — верно в двух из трёх: WON примерно на 17-м;
+ *   игрок 3 — через вопрос, начиная с верного: WON на последнем, 12:11 —
+ *             ровно тот счёт, на котором держится достижение
+ *             `wonOnFinalQuestion` (game-rules.ts), и единственный, которым
+ *             его можно получить;
+ *   игрок 4 — через вопрос, начиная с неверного: LOST на последнем, 11:12 —
+ *             зеркало предыдущего;
+ *   остальные — прежняя треть: LOST к 17–18-му вопросу;
+ *   последний — он же молчун, LOST раньше всех.
+ *
+ * Проверено расчётом до правки, а не после: 3 WON, 5 LOST, все 23 вопроса
+ * сыграны, порог не превышен ни у кого.
+ */
+function rightAt(i, n, players) {
+  if (i === players - 1) return (i + n) % 3 === 0;
+  if (i === 0) return n % 4 !== 0;
+  if (i === 1) return n % 3 !== 0;
+  if (i === 2) return n % 2 === 1;
+  if (i === 3) return n % 2 === 0;
+  return (i + n) % 3 === 0;
+}
+
+/**
+ * Чем обязан кончиться матч — посчитано из правил до того, как он начался.
+ *
+ * Это и есть независимая правда, которой до сих пор не было: сверять счёт с
+ * числом принятых ответов — значит сверять приложение с самим собой, ведь
+ * принимало их оно. Здесь порог, выбывание и начисление посчитаны отдельной
+ * реализацией по `apps/api/src/common/game-rules.ts` (строки 73–119), и
+ * расхождение значит одно из двух: либо эта модель неверна, либо приложение
+ * нарушает своё правило. Оба случая стоят того, чтобы о них узнать.
+ */
+function predictMatch(players, questions) {
+  const derive = (u, s) =>
+    u >= MAX_SCORE
+      ? 'WON'
+      : s >= MAX_SCORE
+        ? 'LOST'
+        : u + s >= questions
+          ? u > s
+            ? 'WON'
+            : u < s
+              ? 'LOST'
+              : 'FINISHED'
+          : 'PLAYING';
+
+  const seats = Array.from({ length: players }, () => ({ u: 0, s: 0, st: 'PLAYING', endedAt: null }));
+  let emptiedAt = null;
+  for (let n = 1; n <= questions; n++) {
+    if (seats.every((x) => x.st !== 'PLAYING')) {
+      emptiedAt = n;
+      break;
+    }
+    for (const [i, seat] of seats.entries()) {
+      if (seat.st !== 'PLAYING') continue;
+      const silent = n % 4 !== 0 && i === players - 1;
+      if (silent) seat.s += 1;
+      else if (rightAt(i, n, players)) seat.u += 1;
+      else seat.s += 1;
+      const d = derive(seat.u, seat.s);
+      if (d !== 'PLAYING') {
+        seat.st = d;
+        seat.endedAt = n;
+      }
+    }
+  }
+  return { seats, emptiedAt, playedQuestions: emptiedAt ? emptiedAt - 1 : questions };
+}
+
+/**
  * Does this answer mean the right one?
  *
  * The host's judgement, written down: case, ё, outer spaces and a leading
@@ -312,6 +395,15 @@ async function playMatch(host, bots) {
   const id = created.id;
   say(`турнир создан: ${id}`);
 
+  // Говорим, чем матч обязан кончиться, ДО того как он начался. Предсказание,
+  // объявленное после результата, подстраивается под него само.
+  const forecast = predictMatch(bots.length, QUESTIONS);
+  const tally = (st) => forecast.seats.filter((x) => x.st === st).length;
+  say(
+    `предсказание по правилам: вопросов ${forecast.playedQuestions}, ` +
+      `победят ${tally('WON')}, проиграют ${tally('LOST')}, ничья ${tally('FINISHED')}`,
+  );
+
   // Свои вопросы вместо заглушек «Вопрос номер 7». Тема TEST оставлена: по
   // ней уборка их и находит. Создаём напрямую, потому что проверяем игру, а
   // не заполнялку.
@@ -436,7 +528,7 @@ async function playMatch(host, bots) {
       if (n % 4 !== 0 && i === bots.length - 1) continue;
       if (!stillPlaying.has(bot.id)) continue;
 
-      const right = (i + n) % 3 === 0;
+      const right = rightAt(i, n, bots.length);
       const text = right
         ? [item.a, ...item.same][(i + n) % (item.same.length + 1)]
         : item.wrong[(i + n) % item.wrong.length];
@@ -545,7 +637,7 @@ async function playMatch(host, bots) {
     say('турнир завершён ведущим');
   }
 
-  await checkInvariants(id, perQuestion, finishedItself);
+  await checkInvariants(id, perQuestion, finishedItself, bots);
   return { id, perQuestion, finishedItself };
 }
 
@@ -553,7 +645,7 @@ async function playMatch(host, bots) {
  * The questions worth asking of a finished match, asked of the database
  * rather than of the screen.
  */
-async function checkInvariants(tournamentId, perQuestion, finishedItself) {
+async function checkInvariants(tournamentId, perQuestion, finishedItself, bots) {
   const t = await prisma.tournament.findUnique({
     where: { id: tournamentId },
     select: { status: true, endAt: true },
@@ -626,6 +718,39 @@ async function checkInvariants(tournamentId, perQuestion, finishedItself) {
     `исходы: победили ${outcome('WON')}, проиграли ${outcome('LOST')}, ` +
       `ничья ${outcome('FINISHED')}, не доиграли ${outcome('PLAYING')} из ${participants.length}`,
   );
+
+  // Сверка с предсказанием: приложение против отдельной реализации правил.
+  //
+  // Предыдущая сверка — «счёт равен числу принятых ответов» — проверяла
+  // приложение им же самим: принимало ответы оно. Здесь порог, выбывание и
+  // начисление посчитаны независимо, и каждый игрок сверяется поимённо.
+  if (bots?.length) {
+    const forecast = predictMatch(bots.length, QUESTIONS);
+    const seatOf = new Map(bots.map((b, i) => [b.id, forecast.seats[i]]));
+    let agreed = 0;
+    for (const p of participants) {
+      const seat = seatOf.get(p.userId);
+      if (!seat) continue;
+      if (p.currentScoreUser === seat.u && p.currentScoreSystem === seat.s && p.matchStatus === seat.st) {
+        agreed += 1;
+        continue;
+      }
+      note(
+        `расходится с правилами: игрок ${p.userId.slice(0, 8)} — приложение ` +
+          `${p.currentScoreUser}:${p.currentScoreSystem} ${p.matchStatus}, ` +
+          `по правилам ${seat.u}:${seat.s} ${seat.st}`,
+      );
+    }
+    say(`сошлось с предсказанием: ${agreed} из ${participants.length}`);
+
+    // Достижение «всё решил последний ответ» живёт ровно на счёте 12:11 и
+    // больше ни на каком. До этого прогона его не получал никто — просто
+    // потому, что до 12 своих очков не доходил ни один игрок.
+    const drama = participants.filter(
+      (p) => p.currentScoreUser === MAX_SCORE && p.currentScoreSystem === MAX_SCORE - 1,
+    );
+    say(`счёт 12:11 (достижение за последний ответ): ${drama.length}`);
+  }
 
   // А вот это настоящий инвариант: порог обязан останавливать начисление.
   const over = participants.filter((p) => p.currentScoreUser > MAX_SCORE);
