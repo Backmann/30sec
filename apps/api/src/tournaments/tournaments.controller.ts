@@ -92,6 +92,19 @@ export class TournamentsController {
     return { extended: ok, seconds: 10 };
   }
 
+  // Открыто тем же, кому открыто продление: это управление ходом матча, а не
+  // судейство. Роль JUDGE здесь не нужна — судья не ведёт часы.
+  //
+  // Второй копии проверки внутри быть не должно: 01.12.2026 роль открыли в
+  // декораторе, а рукописная копия в сервисе продолжала отказывать. Здесь
+  // декоратор и есть замок, а `closeAnsweringNow` проверяет только фазу.
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN')
+  @Post(':id/close-question')
+  closeQuestion(@Param('id') id: string) {
+    const ok = this.tournamentsService.closeAnsweringNow(id);
+    return { closed: ok };
+  }
+
   @UseGuards(JwtAuthGuard, RolesGuard) @Roles('ADMIN', 'SUPERADMIN')
   @Get(':id/admin-summary')
   adminSummary(@Param('id') id: string) {
