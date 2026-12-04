@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import * as UAParser from 'ua-parser-js';
 import * as geoip from 'geoip-lite';
+import { clientIp } from '../common/client-ip';
 
 /**
  * Merges recent activity into a single session if it's within this window (minutes).
@@ -21,7 +22,7 @@ export class TrackingService {
    */
   async trackActivity(userId: string, req: any) {
     try {
-      const ip = this.extractIp(req);
+      const ip = clientIp(req);
       const ua = req.headers['user-agent'] || '';
 
       // Parse UA
@@ -87,17 +88,4 @@ export class TrackingService {
     }
   }
 
-  /** Extract real client IP honoring Cloudflare and nginx proxy headers. */
-  private extractIp(req: any): string | null {
-    const cf = req.headers['cf-connecting-ip'];
-    if (cf) return Array.isArray(cf) ? cf[0] : cf;
-    const xff = req.headers['x-forwarded-for'];
-    if (xff) {
-      const first = (Array.isArray(xff) ? xff[0] : xff).split(',')[0].trim();
-      return first || null;
-    }
-    const xri = req.headers['x-real-ip'];
-    if (xri) return Array.isArray(xri) ? xri[0] : xri;
-    return req.ip || req.connection?.remoteAddress || null;
-  }
 }
