@@ -754,6 +754,20 @@ describe('a match, played end to end', () => {
   // накапливается (у 'first' к этому месту 9 своих очков, у остальных 9
   // системе, порог 12).
   it('closes the question the moment the host says so, with somebody still silent', async () => {
+    // Окно ответов тут нарочно длинное, как в двух тестах выше.
+    //
+    // По умолчанию стенд даёт 400 мс, а тикающий интервал смотрит на часы раз
+    // в секунду — то есть вопрос закрывается сам где-то между 400 и 1400 мс
+    // после начала ответов. Первая версия этого теста в такую щель и попала:
+    // «раскрытия ещё нет» прошло, а «на часах не меньше десяти секунд» упало с
+    // нулём, потому что окно кончилось, пока ведущий судил. Тест гонялся с
+    // часами вместо того, чтобы их проверять.
+    //
+    // Длинное окно ничего не стоит именно здесь: смысл теста в том, что
+    // ведущий закрывает вопрос рано, а не в том, что мы его дожидаемся.
+    const previousWindow = process.env.ANSWERING_MS;
+    process.env.ANSWERING_MS = '30000';
+    try {
     const revealedBefore = players.map((p) => p.watcher.all('judgements_revealed').length);
     const startedBefore = players.map((p) => p.watcher.all('question_started').length);
 
@@ -844,5 +858,8 @@ describe('a match, played end to end', () => {
     const again = await host.http.post(`/tournaments/${tournamentId}/close-question`);
     expect(again.status).toBeLessThan(300);
     expect(again.body.closed).toBe(false);
+    } finally {
+      process.env.ANSWERING_MS = previousWindow;
+    }
   });
 });
